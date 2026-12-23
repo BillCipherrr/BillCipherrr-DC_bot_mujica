@@ -1,4 +1,5 @@
-import asyncio
+
+from conftest import wait_until
 
 import database
 from mujica.context import PlayContext
@@ -114,7 +115,7 @@ async def test_recommend_mode_autoplays_when_queue_empties(music_cog, make_inter
     # 排程後續播放，而不是直接 await；那個任務自己的 play_next() 又會透過
     # 「真的」thread-pool executor（loop.run_in_executor）解析串流，所以單純
     # `await asyncio.sleep(0)` 讓出控制權不足以保證它已經跑完，要等真實時間。
-    await asyncio.sleep(0.1)
+    await wait_until(lambda: interaction.guild.voice_client.play_calls == 1)
 
     assert music_cog.get_current_song(guild_id) is not None
     assert music_cog.get_current_song(guild_id).title == "Recommended Song"
