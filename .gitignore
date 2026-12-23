@@ -24,3 +24,6 @@ dc_bot_verify.db
 .coverage
 .pytest_cache/
 .ruff_cache/
+
+# 資料庫備份
+backups/

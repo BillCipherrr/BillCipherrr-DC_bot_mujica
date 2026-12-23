@@ -27,11 +27,12 @@ def test_retry_delay_is_capped(bot_module, attempt, delay):
     assert bot_module._retry_delay(attempt) == delay
 
 
-async def test_every_cog_loads_and_registers_its_commands(bot_module):
+async def test_every_cog_loads_and_registers_its_commands(bot_module, monkeypatch, tmp_path):
     """load_cogs() 會吞掉個別 cog 的例外，所以必須確認指令真的有註冊。"""
+    monkeypatch.setenv("BACKUP_DIR", str(tmp_path / "backups"))
     async with bot_module.create_bot() as bot:
         await bot_module.load_cogs(bot)
-        assert {"MusicCog", "HistoryCog", "TTSCog"} <= set(bot.cogs)
+        assert {"MusicCog", "HistoryCog", "TTSCog", "MaintenanceCog"} <= set(bot.cogs)
         names = {c.name for c in bot.tree.get_commands()}
         assert {"play", "leave", "sites", "settings", "music_debug", "history", "tts"} <= names
 
@@ -52,7 +53,7 @@ def _scripted_bots(bot_module, monkeypatch, outcomes):
             if outcome is not None:
                 raise outcome
 
-    def create():
+    def create(offline_since=None):
         created.append(ScriptedBot())
         return created[-1]
 
@@ -85,3 +86,45 @@ async def test_unrecoverable_errors_are_not_retried(bot_module, monkeypatch, err
     with pytest.raises(type(error)):
         await bot_module.start_bot_with_retry()
     assert len(created) == 1
+
+
+async def test_broken_cog_sends_alert_but_others_still_load(bot_module, monkeypatch):
+    sent = []
+
+    async def capture(message):
+        sent.append(message)
+
+    class PartlyBrokenBot:
+        loaded = []  # noqa: RUF012
+
+        async def load_extension(self, name):
+            if name == "cogs.tts":
+                raise RuntimeError("boom")
+            self.loaded.append(name)
+
+    monkeypatch.setattr(bot_module, "send_alert", capture)
+    await bot_module.load_cogs(PartlyBrokenBot())
+    assert "cogs.music" in PartlyBrokenBot.loaded
+    assert len(sent) == 1
+    assert "tts.py" in sent[0]
+
+
+@pytest.mark.parametrize(("minutes", "alerts"), [(1, 0), (120, 1)])
+async def test_long_outage_is_reported_once_after_recovery(bot_module, monkeypatch, minutes, alerts):
+    sent = []
+
+    async def capture(message):
+        sent.append(message)
+
+    async def no_sync(self, **kwargs):
+        return []
+
+    monkeypatch.setattr(bot_module, "send_alert", capture)
+    monkeypatch.setattr(discord.app_commands.CommandTree, "sync", no_sync)
+    bot = bot_module.create_bot(offline_since=bot_module.time.monotonic() - minutes * 60)
+    monkeypatch.setattr(type(bot), "user", SimpleNamespace(name="Mujica", id=1))
+    await bot.on_ready()
+    await bot.on_ready()
+    assert len(sent) == alerts
+    assert bot_module._outage_start(bot, 0.0) > 0  # 連上過之後，下次斷線重新計時
+    assert bot_module._outage_start(SimpleNamespace(), 5.0) == 5.0  # 還沒連上就沿用原本的時間

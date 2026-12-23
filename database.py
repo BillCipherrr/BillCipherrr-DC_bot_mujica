@@ -1,5 +1,7 @@
 import sqlite3
 import time
+from contextlib import closing
+from pathlib import Path
 
 DB_PATH = './dc_bot.db'
 
@@ -218,3 +220,25 @@ def load_playback_sessions() -> list:
 
 def delete_playback_session(guild_id: int):
     _execute("DELETE FROM playback_sessions WHERE guild_id = ?", (guild_id,))
+
+
+def backup_database(backup_dir: str, keep: int = 7) -> Path:
+    """備份資料庫並只保留最新的 `keep` 份；同一天重複執行會覆蓋當天的備份。
+
+    使用 SQLite 的 backup API，機器人寫入中也能取得完整一致的副本。先寫到暫存檔、
+    檢查無誤才改名，中途失敗不會破壞既有的備份。
+    """
+    folder = Path(backup_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"dc_bot-{time.strftime('%Y%m%d')}.db"
+    partial = target.with_suffix('.partial')
+    partial.unlink(missing_ok=True)
+    with closing(sqlite3.connect(DB_PATH)) as source, closing(sqlite3.connect(partial)) as copy:
+        source.backup(copy)
+        result = copy.execute("PRAGMA integrity_check").fetchone()[0]
+    if result != 'ok':
+        raise sqlite3.DatabaseError(f"備份完整性檢查失敗：{result}")
+    partial.replace(target)
+    for old in sorted(folder.glob('dc_bot-*.db'))[:-keep]:
+        old.unlink()
+    return target

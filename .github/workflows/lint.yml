@@ -51,4 +51,4 @@ jobs:
         run: pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Pytest
-        run: pytest tests/ --cov=bot --cov=cogs --cov=views --cov=mujica --cov=database --cov-report=term-missing
+        run: pytest tests/ --cov=bot --cov=cogs --cov=views --cov=mujica --cov=database --cov=services --cov-report=term-missing --cov-fail-under=85

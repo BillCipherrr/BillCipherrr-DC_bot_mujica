@@ -18,6 +18,7 @@ from mujica.song import Song
 from mujica.state import GuildState
 from mujica.urls import extract_video_id, normalize_youtube_url, truncate
 from mujica.ytdlp import YDL_OPTS_INFO_EXTRACT, YDL_OPTS_STREAM, build_ffmpeg_options
+from services.alerts import send_alert
 from services.voice import connect_voice, ensure_can_control
 
 # 匯入其他的 View
@@ -420,6 +421,9 @@ class MusicCog(commands.Cog):
             await ctx.channel.send("⚠️ 連續多首歌曲播放失敗，已停止自動播放，請稍後再用 /play 或按鈕重新開始。")
             self.set_current_song(guild_id, None)
             self.save_session(guild_id)
+            await send_alert(
+                f"伺服器 {ctx.guild.name} 連續 {MAX_CONSECUTIVE_PLAY_FAILURES} 首播放失敗，可能需要更新 yt-dlp。"
+            )
             return
         run = state.play_run
         await asyncio.sleep(PLAY_FAILURE_RETRY_DELAY)

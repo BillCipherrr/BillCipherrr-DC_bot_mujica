@@ -79,6 +79,9 @@ Create a `.env` file in the project root:
 ```env
 DISCORD_TOKEN=your_discord_bot_token_here
 YOUTUBE_API_KEY=your_youtube_api_key_here
+# Optional
+ALERT_WEBHOOK_URL=discord_webhook_url_for_alerts
+BACKUP_DIR=backup_folder (default ./backups; another disk is recommended)
 ```
 
 6. **Run the bot**
@@ -184,7 +187,7 @@ This stops both units, removes autostart-on-boot, deletes the unit files, and cl
 - **🔊 Volume** - Adjust playback volume
 
 ### History Commands
-- `/history user [user]` - View listening history for a user
+- `/history user [user]` - View a user's listening history in this server
 - `/history server` - View server-wide listening history
 
 ### Admin Commands
@@ -257,6 +260,9 @@ The bot uses YouTube API to find related videos based on:
 - Opus library is required for voice support (auto-loaded)
 - SQLite database is created automatically on first run
 - Playlist support can be disabled per server for performance
+- Player buttons and `/leave` are limited to people in the bot's voice channel or with Manage Server
+- After a restart, the queue resumes if someone is still in the channel and less than 6 hours have passed
+- The database is backed up daily; the newest 7 copies are kept
 
 ## 🐛 Troubleshooting
 

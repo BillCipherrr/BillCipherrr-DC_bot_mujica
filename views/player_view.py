@@ -36,6 +36,7 @@ class PlayerView(discord.ui.View):
         self.loop_one_button.style = discord.ButtonStyle.secondary
         self.loop_queue_button.style = discord.ButtonStyle.secondary
         self.shuffle_button.style = discord.ButtonStyle.secondary
+        self.recommend_button.style = discord.ButtonStyle.secondary
         if mode == LoopMode.SONG: self.loop_one_button.style = discord.ButtonStyle.primary
         elif mode == LoopMode.QUEUE: self.loop_queue_button.style = discord.ButtonStyle.primary
         elif mode == LoopMode.SHUFFLE: self.shuffle_button.style = discord.ButtonStyle.primary
@@ -45,7 +46,7 @@ class PlayerView(discord.ui.View):
         if total == 0: return "--:-- / --:--", "`[--------------------]`"
         current_str = f"{int(current // 60):02d}:{int(current % 60):02d}"
         total_str = f"{int(total // 60):02d}:{int(total % 60):02d}"
-        percentage = int((current / total) * 20) if total > 0 else 0
+        percentage = min(20, int((current / total) * 20))
         bar = '─' * percentage + '🔘' + '─' * (20 - percentage)
         return f"{current_str} / {total_str}", f"`[{bar}]`"
 

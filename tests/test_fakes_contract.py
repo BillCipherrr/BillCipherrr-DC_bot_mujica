@@ -16,6 +16,7 @@ from conftest import (
     FakeResponse,
     FakeVoiceChannel,
     FakeVoiceClient,
+    join_audio_threads,
     wait_until,
 )
 
@@ -65,6 +66,7 @@ async def vc(request):
     client.test_guild = guild
     yield client
     client.stop()
+    await join_audio_threads()
 
 
 async def test_play_while_playing_is_rejected(vc):

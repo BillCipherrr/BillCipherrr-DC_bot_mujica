@@ -49,6 +49,14 @@ async def settle(seconds=0.05):
     await asyncio.sleep(seconds)
 
 
+async def join_audio_threads():
+    """等所有播放執行緒結束，並讓它們排進 event loop 的 coroutine 開始執行。"""
+    for thread in threading.enumerate():
+        if thread.name.startswith("audio-player"):
+            await asyncio.to_thread(thread.join, 2)
+    await asyncio.sleep(0.01)
+
+
 def not_found():
     return discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "Unknown Message")
 
@@ -219,7 +227,7 @@ class FakeVoiceClient:
         self._paused = False
         self.source = None
         if after:
-            threading.Thread(target=after, args=(error,), daemon=True).start()
+            threading.Thread(target=after, args=(error,), name="audio-player:fake", daemon=True).start()
 
     def stop(self):
         self.finish()
@@ -473,9 +481,7 @@ def patch_discord_audio(monkeypatch):
 
 @pytest.fixture(autouse=True)
 async def cleanup_pending_tasks(music_cog):
-    """play_next 在佇列播完時會排程一個 300 秒的斷線計時器；測試結束後
-    主動取消，避免留下 pending task 造成警告或拖慢測試結束。"""
+    """測試結束後收乾淨背景工作，避免漏到下一個測試、造成偶發失敗。"""
     yield
-    for guild_id in list(music_cog.states):
-        music_cog.cancel_disconnect_timer(guild_id)
-        music_cog.stop_progress_task(guild_id)
+    await join_audio_threads()
+    await music_cog.cog_unload()
