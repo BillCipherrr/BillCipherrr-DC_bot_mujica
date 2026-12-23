@@ -20,9 +20,9 @@ import discord
 import pytest
 import yt_dlp
 
-import cogs.music as music_module
 import database
 from cogs.music import MusicCog
+from mujica import recommendation
 
 _id_counter = itertools.count(1)
 
@@ -345,7 +345,7 @@ def isolate_environment(monkeypatch):
     """測試結果不能受開發者電腦影響：清掉會改變行為的環境變數，並擋下真實網路。"""
     for name in ("MUSIC_DEBUG", "MINIMAX_API_KEY", "ALERT_WEBHOOK_URL", "BACKUP_DIR"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(music_module, "youtube", None)
+    monkeypatch.setattr(recommendation, "youtube", None)
 
     def blocked(self, address):
         raise AssertionError(f"離線測試不可以連網：{address}")

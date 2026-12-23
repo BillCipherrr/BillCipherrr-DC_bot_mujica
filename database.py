@@ -154,7 +154,7 @@ def get_recent_songs(guild_id: int, limit: int = 20) -> list:
         FROM play_history h
         JOIN songs s ON h.song_id = s.song_id
         WHERE h.guild_id = ?
-        ORDER BY h.played_at DESC
+        ORDER BY h.played_at DESC, h.history_id DESC
         LIMIT ?
         ''',
         (guild_id, limit)
