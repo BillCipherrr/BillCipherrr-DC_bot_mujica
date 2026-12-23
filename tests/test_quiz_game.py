@@ -260,6 +260,29 @@ async def test_lobby_without_players_cancels(cog, host):
     assert host.channel.sent_messages[0].view is None
 
 
+async def test_lobby_shows_the_player_count_live(cog, host):
+    await start(cog, host)
+    await wait_until(lambda: host.channel.sent_messages)
+    lobby = host.channel.sent_messages[0]
+    assert lobby.embed.fields[0].value == "0 人"
+    await press(host.again(), lobby, "加入")
+    assert lobby.embed.fields[0].value == "1 人"
+    await press(host.again(), lobby, "加入")  # 重複按不會多算
+    assert lobby.embed.fields[0].value == "1 人"
+
+    await asyncio.gather(*(press(host.again(FakeMember()), lobby, "加入") for _ in range(5)))
+    assert lobby.embed.fields[0].value == "6 人"
+    assert lobby.view is not None  # 更新人數不能把按鈕弄丟
+
+
+async def test_joining_still_works_when_the_lobby_message_is_deleted(cog, host):
+    await start(cog, host)
+    await wait_until(lambda: host.channel.sent_messages)
+    lobby = host.channel.sent_messages[0]
+    await lobby.delete()
+    assert "已加入" in (await press(host.again(), lobby, "加入")).replies[0]
+
+
 async def test_only_host_can_start_early(cog, host):
     await start(cog, host)
     await wait_until(lambda: host.channel.sent_messages)

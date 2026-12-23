@@ -195,7 +195,7 @@ This stops both units, removes autostart-on-boot, deletes the unit files, and cl
 
 ### Quiz Commands
 Google Gemini writes multiple-choice questions about the channel's past conversations, and each answer links to the message it came from. Needs at least 30 usable messages, and the bot needs the Read Message History permission. Limited to 5 games per server every 24 hours.
-- `/quiz start [questions] [days]` - Start a game (default: 10 questions from the last 30 days; `days` accepts 1-365). When there are too many messages, they are sampled evenly across the period
+- `/quiz start [questions] [days]` - Start a game (default: 10 questions from the last 30 days; `days` accepts 1-1095, up to three years). When there are too many messages, they are sampled evenly across the period
 - `/quiz stop` - End the current game (host or admins)
 - `/quiz optout`, `/quiz optin` - Stop / resume having your own messages read and sent to the AI
 

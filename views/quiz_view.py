@@ -1,6 +1,8 @@
 """問答遊戲的大廳與作答按鈕。"""
 import asyncio
 import time
+from collections.abc import Callable
+from contextlib import suppress
 
 import discord
 
@@ -13,16 +15,31 @@ LETTERS = "ABCD"
 class LobbyView(discord.ui.View):
     """開局前的大廳：任何人都能加入，只有開局的人可以提早開始。"""
 
-    def __init__(self, host_id: int, players: set[int]):
+    def __init__(self, host_id: int, players: set[int], render: Callable[[], discord.Embed]):
         super().__init__(timeout=None)  # 時間由遊戲流程控制
         self.host_id = host_id
         self.players = players
+        self.render = render
         self.ready = asyncio.Event()
+        self.message: discord.Message | None = None
+        self._shown = 0  # 大廳訊息目前顯示的人數
+        self._refreshing = asyncio.Lock()
+
+    async def refresh(self):
+        """讓大廳訊息顯示最新人數。依序更新，多人同時加入時才不會被較舊的人數蓋掉。"""
+        async with self._refreshing:
+            count = len(self.players)
+            if self.message is None or count == self._shown:
+                return
+            with suppress(discord.HTTPException):  # 人數只是顯示用，更新失敗不影響遊戲
+                await self.message.edit(embed=self.render())
+                self._shown = count
 
     @discord.ui.button(label="加入", emoji="🙋", style=discord.ButtonStyle.success)
     async def join(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.players.add(interaction.user.id)
         await interaction.response.send_message(f"✅ 已加入，目前 {len(self.players)} 人。", ephemeral=True)
+        await self.refresh()
 
     @discord.ui.button(label="開始", emoji="▶️", style=discord.ButtonStyle.primary)
     async def start(self, interaction: discord.Interaction, button: discord.ui.Button):
