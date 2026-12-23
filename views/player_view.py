@@ -154,6 +154,7 @@ class PlayerView(discord.ui.View):
                 random.shuffle(shuffled)
                 queue.clear()
                 queue.extend(shuffled)
+                self.music_cog.save_session(guild_id)
                 self.music_cog.debug_log(guild_id, "shuffle button reshuffled queue_len=%d", len(queue))
             else:
                 self.music_cog.debug_log(guild_id, "shuffle enabled but queue_len=%d; no reshuffle", len(queue))

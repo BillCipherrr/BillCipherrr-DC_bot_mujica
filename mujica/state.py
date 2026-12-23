@@ -18,7 +18,10 @@ class LoopMode(Enum):
 
 @dataclass
 class GuildState:
-    """單一 guild 的所有播放相關狀態。全部存在記憶體，重啟即消失。"""
+    """單一 guild 的所有播放相關狀態。
+
+    平時都在記憶體；佇列快照與伺服器設定會另外存進 SQLite，供重啟後還原。
+    """
 
     queue: deque[Song] = field(default_factory=deque)
     loop_mode: LoopMode = LoopMode.NONE
@@ -46,5 +49,7 @@ class GuildState:
     skip_current: bool = False
     # 每次停止播放就加一；較早的 after 回呼與重試發現數字變了就放棄，避免停止後又自己播起來
     play_run: int = 0
+    # 最近一次播放使用的 PlayContext，儲存佇列快照時需要知道頻道與使用者
+    last_ctx: Any = None
     # 本次 session 播放過的歌曲（用於結束時的摘要）
     session_songs: list[Song] = field(default_factory=list)

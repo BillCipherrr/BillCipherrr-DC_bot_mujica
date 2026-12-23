@@ -36,6 +36,24 @@ def setup_database():
         )
     ''')
 
+    # 每個伺服器的設定
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS guild_settings (
+            guild_id INTEGER PRIMARY KEY,
+            playlist_enabled INTEGER NOT NULL DEFAULT 1,
+            debug_mode INTEGER
+        )
+    ''')
+
+    # 播放中的佇列快照，重啟後用來接續播放；停止播放就刪除
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS playback_sessions (
+            guild_id INTEGER PRIMARY KEY,
+            data TEXT NOT NULL,
+            saved_at INTEGER NOT NULL
+        )
+    ''')
+
     conn.commit()
     conn.close()
     print("資料庫已成功設定。")
@@ -162,3 +180,41 @@ def get_recent_songs(guild_id: int, limit: int = 20) -> list:
     rows = cursor.fetchall()
     conn.close()
     return rows
+
+
+def _execute(sql: str, params: tuple = ()) -> list:
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(sql, params).fetchall()
+        conn.commit()
+        return rows
+    finally:
+        conn.close()
+
+
+def get_guild_settings(guild_id: int) -> sqlite3.Row | None:
+    """取得伺服器設定；從未改過設定時回傳 None。"""
+    rows = _execute("SELECT playlist_enabled, debug_mode FROM guild_settings WHERE guild_id = ?", (guild_id,))
+    return rows[0] if rows else None
+
+
+def save_guild_settings(guild_id: int, playlist_enabled: bool, debug_mode: bool | None):
+    _execute(
+        "INSERT OR REPLACE INTO guild_settings (guild_id, playlist_enabled, debug_mode) VALUES (?, ?, ?)",
+        (guild_id, playlist_enabled, debug_mode),
+    )
+
+
+def save_playback_session(guild_id: int, data: str):
+    _execute(
+        "INSERT OR REPLACE INTO playback_sessions (guild_id, data, saved_at) VALUES (?, ?, ?)",
+        (guild_id, data, int(time.time())),
+    )
+
+
+def load_playback_sessions() -> list:
+    return _execute("SELECT guild_id, data, saved_at FROM playback_sessions")
+
+
+def delete_playback_session(guild_id: int):
+    _execute("DELETE FROM playback_sessions WHERE guild_id = ?", (guild_id,))

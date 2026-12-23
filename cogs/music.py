@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import sqlite3
 import time
 from collections import deque
 
@@ -12,6 +13,7 @@ from discord.ext import commands, tasks
 import database
 from mujica.context import PlayContext
 from mujica.recommendation import recommend
+from mujica.session import PlaybackSession, SavedUser
 from mujica.song import Song
 from mujica.state import GuildState
 from mujica.urls import extract_video_id, normalize_youtube_url, truncate
@@ -28,6 +30,9 @@ from views.settings_view import SettingsView
 # 讓自動播放能撐過一連串倒楣的 403，而不用使用者手動重新觸發。
 MAX_CONSECUTIVE_PLAY_FAILURES = 8
 PLAY_FAILURE_RETRY_DELAY = 2  # 秒
+IDLE_DISCONNECT_DELAY = 300  # 秒
+# 佇列快照超過這個時間就不再還原，避免隔天開機突然播起昨天的歌
+SESSION_MAX_AGE = 6 * 60 * 60  # 秒
 
 
 class MusicCog(commands.Cog):
@@ -36,6 +41,8 @@ class MusicCog(commands.Cog):
         self.states: dict[int, GuildState] = {}  # guild_id -> 該 guild 的所有播放狀態
         self.global_debug_default = os.getenv("MUSIC_DEBUG", "false").lower() in ("1", "true", "yes", "on")
         self.logger = logging.getLogger(__name__)
+        self._restored = False
+        self._unloading = False
 
     def is_debug_enabled(self, guild_id: int) -> bool:
         mode = self.get_state(guild_id).debug_mode
@@ -43,6 +50,7 @@ class MusicCog(commands.Cog):
 
     def set_debug_mode(self, guild_id: int, enabled: bool):
         self.get_state(guild_id).debug_mode = enabled
+        self._save_settings(guild_id)
 
     def debug_log(self, guild_id: int, message: str, *args):
         if self.is_debug_enabled(guild_id):
@@ -68,6 +76,10 @@ class MusicCog(commands.Cog):
         state = self.states.get(guild_id)
         if state is None:
             state = self.states[guild_id] = GuildState()
+            settings = database.get_guild_settings(guild_id)
+            if settings:
+                state.playlist_enabled = bool(settings['playlist_enabled'])
+                state.debug_mode = None if settings['debug_mode'] is None else bool(settings['debug_mode'])
         return state
 
     def get_queue(self, guild_id: int) -> deque: return self.get_state(guild_id).queue
@@ -81,19 +93,91 @@ class MusicCog(commands.Cog):
     def set_player_view(self, guild_id: int, view): self.get_state(guild_id).player_view = view
     def get_volume(self, guild_id: int) -> float: return self.get_state(guild_id).volume
     def is_playlist_enabled(self, guild_id: int) -> bool: return self.get_state(guild_id).playlist_enabled
-    def set_playlist_enabled(self, guild_id: int, enabled: bool): self.get_state(guild_id).playlist_enabled = enabled
+    def set_playlist_enabled(self, guild_id: int, enabled: bool):
+        self.get_state(guild_id).playlist_enabled = enabled
+        self._save_settings(guild_id)
+
+    def _save_settings(self, guild_id: int):
+        state = self.get_state(guild_id)
+        database.save_guild_settings(guild_id, state.playlist_enabled, state.debug_mode)
+
+    # --- 重啟後接續播放 ---
+    def save_session(self, guild_id: int):
+        """儲存目前歌曲與佇列；沒有東西在播放時刪除快照。
+
+        存檔失敗只會影響重啟後的還原，不能中斷正在進行的播放。
+        """
+        if self._unloading:
+            return  # 關閉過程會中斷播放，不能因此清掉要留給下次啟動的快照
+        state = self.get_state(guild_id)
+        ctx = state.last_ctx
+        voice_client = ctx.guild.voice_client if ctx else None
+        try:
+            if state.current_song is None:
+                database.delete_playback_session(guild_id)
+            elif voice_client and voice_client.channel:
+                database.save_playback_session(guild_id, PlaybackSession.capture(
+                    voice_channel_id=voice_client.channel.id,
+                    text_channel_id=ctx.channel.id,
+                    user_id=ctx.user.id,
+                    loop_mode=state.loop_mode,
+                    songs=[state.current_song, *state.queue],
+                ).to_json())
+        except sqlite3.Error as e:
+            self.logger.error("儲存播放佇列失敗 (guild %s)", guild_id, exc_info=e)
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if self._restored:
+            return  # on_ready 在重新連線時也會觸發，只在啟動後還原一次
+        self._restored = True
+        for row in database.load_playback_sessions():
+            try:
+                await self._restore_session(row['guild_id'], row['data'], row['saved_at'])
+            except Exception as e:
+                self.logger.error("還原播放佇列失敗 (guild %s)", row['guild_id'], exc_info=e)
+                database.delete_playback_session(row['guild_id'])
+
+    async def _restore_session(self, guild_id: int, data: str, saved_at: int):
+        guild = self.bot.get_guild(guild_id)
+        state = self.get_state(guild_id)
+        if guild is None or state.current_song or state.queue:
+            return  # 伺服器暫時無法使用，或使用者已經自己重新點歌
+        session = PlaybackSession.from_json(data)
+        voice_channel = guild.get_channel(session.voice_channel_id)
+        text_channel = guild.get_channel_or_thread(session.text_channel_id)
+        listeners = set(voice_channel.voice_states) - {self.bot.user.id} if voice_channel else set()
+        if time.time() - saved_at > SESSION_MAX_AGE or not text_channel or not listeners:
+            database.delete_playback_session(guild_id)
+            return
+
+        state.queue.extend(session.restore_songs(guild.get_member))
+        state.loop_mode = LoopMode[session.loop_mode]
+        await self.ensure_voice_connection(voice_channel)
+        await text_channel.send("🔄 機器人剛重新啟動，接續播放先前的佇列。")
+        user = guild.get_member(session.user_id) or SavedUser(session.user_id)
+        await self.play_next(PlayContext(guild=guild, channel=text_channel, user=user))
+
+    async def cog_unload(self):
+        self._unloading = True
+        for guild_id, state in self.states.items():
+            state.play_run += 1  # 讓關閉時觸發的 after 回呼與重試全部失效
+            self.cancel_disconnect_timer(guild_id)
+            self.stop_progress_task(guild_id)
 
     def cancel_disconnect_timer(self, guild_id: int):
         state = self.get_state(guild_id)
         if state.disconnect_timer is not None:
-            state.disconnect_timer.cancel()
+            # 計時器自己觸發離開時不能取消自己，否則會在真正斷線之前就中止
+            if state.disconnect_timer is not asyncio.current_task():
+                state.disconnect_timer.cancel()
             state.disconnect_timer = None
 
     async def start_disconnect_timer(self, ctx: PlayContext):
         guild_id = ctx.guild.id
         self.cancel_disconnect_timer(guild_id)
         async def disconnect_after_delay():
-            await asyncio.sleep(300)
+            await asyncio.sleep(IDLE_DISCONNECT_DELAY)
             voice_client = self.bot.get_guild(guild_id).voice_client
             if voice_client and not (voice_client.is_playing() or voice_client.is_paused()):
                 await ctx.channel.send("閒置超過 5 分鐘，自動離開頻道。")
@@ -103,6 +187,7 @@ class MusicCog(commands.Cog):
     def toggle_loop_mode(self, guild_id: int, mode: LoopMode):
         current_mode = self.get_loop_mode(guild_id)
         self.set_loop_mode(guild_id, LoopMode.NONE if current_mode == mode else mode)
+        self.save_session(guild_id)
 
     def mark_skip(self, guild_id: int):
         """使用者要跳過目前這首；呼叫端接著要 voice_client.stop()。"""
@@ -150,6 +235,7 @@ class MusicCog(commands.Cog):
         try:
             rec = await self.get_recommendation(current, guild_id, interaction.user.id)
             queue.append(rec)
+            self.save_session(guild_id)
             view = self.get_player_view(guild_id)
             if view: await view.update_player(self.get_current_position(guild_id))
         except Exception as e:
@@ -172,6 +258,7 @@ class MusicCog(commands.Cog):
         guild_id = ctx.guild.id
         state = self.get_state(guild_id)
         run = state.play_run
+        state.last_ctx = ctx
         self.stop_progress_task(guild_id)
         voice_client = ctx.guild.voice_client
         self.debug_log(guild_id, "play_next called: queue=%d loop_mode=%s has_current=%s", len(self.get_queue(guild_id)), self.get_loop_mode(guild_id).name, bool(self.get_current_song(guild_id)))
@@ -218,6 +305,7 @@ class MusicCog(commands.Cog):
                     await ctx.channel.send(f"推薦歌曲時發生錯誤: {e}")
                 return
             self.set_current_song(guild_id, None)
+            self.save_session(guild_id)
             player_message = self.get_player_message(guild_id)
             if player_message: await player_message.edit(content="播放佇列已結束。", embed=None, view=None)
             self.set_player_message(guild_id, None)
@@ -230,6 +318,7 @@ class MusicCog(commands.Cog):
         next_song = queue.popleft()
 
         self.set_current_song(guild_id, next_song)
+        self.save_session(guild_id)
 
         try:
             loop = asyncio.get_event_loop()
@@ -330,6 +419,7 @@ class MusicCog(commands.Cog):
             state.consecutive_play_failures = 0
             await ctx.channel.send("⚠️ 連續多首歌曲播放失敗，已停止自動播放，請稍後再用 /play 或按鈕重新開始。")
             self.set_current_song(guild_id, None)
+            self.save_session(guild_id)
             return
         run = state.play_run
         await asyncio.sleep(PLAY_FAILURE_RETRY_DELAY)
@@ -401,6 +491,7 @@ class MusicCog(commands.Cog):
                 self.cancel_disconnect_timer(interaction.guild.id)
                 await self.play_next(PlayContext.from_interaction(interaction))
             else:
+                self.save_session(interaction.guild.id)
                 view = self.get_player_view(interaction.guild.id)
                 if view: await view.update_player(self.get_current_position(interaction.guild.id))
 
@@ -443,6 +534,7 @@ class MusicCog(commands.Cog):
             self.get_queue(guild_id).clear()
             self.set_current_song(guild_id, None)
             self.set_loop_mode(guild_id, LoopMode.NONE)
+            self.save_session(guild_id)
             try:
                 if voice_client.is_playing() or voice_client.is_paused():
                     voice_client.stop()

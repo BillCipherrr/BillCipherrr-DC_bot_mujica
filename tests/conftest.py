@@ -84,6 +84,7 @@ class FakeMessage:
         self.edits = []
 
     async def edit(self, **kwargs):
+        await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
         if self.deleted:
             raise not_found()
         check_message_limits(kwargs.get("content"), kwargs.get("embed"))
@@ -92,6 +93,7 @@ class FakeMessage:
             setattr(self, k, v)
 
     async def delete(self):
+        await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
         if self.deleted:
             raise not_found()
         self.deleted = True
@@ -105,6 +107,7 @@ class FakeTextChannel:
         self.sent_messages = []
 
     async def send(self, content=None, embed=None, view=None):
+        await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
         check_message_limits(content, embed)
         msg = FakeMessage(content=content, embed=embed, view=view)
         self.sent_messages.append(msg)
@@ -148,6 +151,7 @@ class FakeVoiceChannel:
         self.voice_states = {}  # user_id -> 狀態，同 discord.VoiceChannel.voice_states
 
     async def connect(self, timeout=30.0, reconnect=True):
+        await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
         self.connect_calls += 1
         if self.connect_outcomes:
             outcome = self.connect_outcomes.pop(0)
@@ -221,10 +225,12 @@ class FakeVoiceClient:
         self.finish()
 
     async def move_to(self, channel):
+        await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
         self.channel = channel
 
     async def disconnect(self, force=False):
         self.stop()
+        await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
         self._connected = False
         guild = getattr(self.channel, "guild", None)
         if guild is not None and guild.voice_client is self:
@@ -274,15 +280,18 @@ class FakeResponse:
         self.done = True
 
     async def defer(self, *, ephemeral=False, thinking=False):
+        await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
         self._respond()
         self.deferred = True
 
     async def send_message(self, content=None, **kwargs):
+        await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
         self._respond()
         check_message_limits(content, kwargs.get("embed"))
         self.sent.append(((content,), kwargs))
 
     async def edit_message(self, **kwargs):
+        await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
         self._respond()
         self.edited.append(kwargs)
 
@@ -295,6 +304,7 @@ class FakeFollowup:
         self.sent = []
 
     async def send(self, content=None, **kwargs):
+        await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
         if not self._response.done:
             raise not_found()
         check_message_limits(content, kwargs.get("embed"))

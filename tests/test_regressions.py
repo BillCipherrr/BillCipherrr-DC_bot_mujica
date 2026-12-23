@@ -141,3 +141,11 @@ async def test_only_listeners_or_managers_control_playback(music_cog, make_inter
     leave = interaction.again(user=clicker)
     await MusicCog.leave.callback(music_cog, leave)
     assert (interaction.guild.voice_client is None) is allowed
+
+
+async def test_idle_timer_actually_leaves_the_channel(music_cog, make_interaction, monkeypatch):
+    monkeypatch.setattr(music_module, "IDLE_DISCONNECT_DELAY", 0)
+    interaction = make_interaction()
+    await music_cog.start_disconnect_timer(PlayContext.from_interaction(interaction))
+    await wait_until(lambda: interaction.guild.voice_client is None)
+    assert any("自動離開" in t for t in interaction.channel.texts)
