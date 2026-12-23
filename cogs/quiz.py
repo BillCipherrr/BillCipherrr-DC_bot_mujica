@@ -36,7 +36,7 @@ from views.quiz_view import LETTERS, LobbyView, QuestionView, RevealView
 
 HISTORY_LIMIT = 2000  # 先讀最新的這些訊息
 SAMPLE_LIMIT = 100  # 還沒讀到指定天數時，其餘時間分成 PERIODS 段，每段再讀這麼多
-MAX_DAYS = 365
+MAX_DAYS = 365 * 3
 MAX_MEMBERS = 100  # Discord 一次最多查詢 100 位成員
 MIN_QUESTIONS = 3
 DAILY_GAMES = 5  # 每個伺服器 24 小時內
@@ -125,7 +125,7 @@ class QuizCog(commands.Cog):
         await interaction.response.send_message("✅ 從下一場開始，您的訊息可以用來出題。", ephemeral=True)
 
     @quiz_group.command(name="start", description="讓 AI 根據這個頻道的對話出題，開一場問答遊戲")
-    @app_commands.describe(questions="題數（3～20，預設 10）", days="使用最近幾天的對話（1～365，預設 30；填 365 就是一年）")
+    @app_commands.describe(questions="題數（3～20，預設 10）", days="使用最近幾天的對話（1～1095，預設 30；一年是 365，三年是 1095）")
     async def start(
         self,
         interaction: discord.Interaction,
@@ -312,18 +312,25 @@ class QuizCog(commands.Cog):
 
     async def _lobby(self, channel, game: QuizGame, count: int, days: int) -> bool:
         """等玩家加入；沒有人加入時回傳 False。"""
-        view = game.view = LobbyView(game.host_id, game.players)
-        embed = discord.Embed(
-            title="🎮 群組問答：你還記得我們聊過什麼嗎？",
-            description=(
-                f"共 {count} 題，每題 {self.question_seconds:.0f} 秒，答得越快分數越高。\n"
-                f"題目由 AI 根據這個頻道最近 {days} 天的對話產生，可能有誤。\n\n"
-                f"按「加入」參加，{self.lobby_seconds:.0f} 秒後開始。"
-            ),
-            color=discord.Color.blurple(),
-        )
-        embed.set_footer(text="不想讓自己的訊息被用來出題？使用 /quiz optout")
-        game.message = await channel.send(embed=embed, view=view)
+        starts_at = int(time.time() + self.lobby_seconds)
+
+        def render() -> discord.Embed:
+            embed = discord.Embed(
+                title="🎮 群組問答：你還記得我們聊過什麼嗎？",
+                description=(
+                    f"共 {count} 題，每題 {self.question_seconds:.0f} 秒，答得越快分數越高。\n"
+                    f"題目由 AI 根據這個頻道最近 {days} 天的對話產生，可能有誤。\n\n"
+                    f"按「加入」參加，<t:{starts_at}:R>開始。"
+                ),
+                color=discord.Color.blurple(),
+            )
+            embed.add_field(name="目前參加", value=f"{len(game.players)} 人")
+            embed.set_footer(text="不想讓自己的訊息被用來出題？使用 /quiz optout")
+            return embed
+
+        view = game.view = LobbyView(game.host_id, game.players, render)
+        game.message = view.message = await channel.send(embed=render(), view=view)
+        await view.refresh()  # 訊息送出的同時可能已經有人加入
         with suppress(asyncio.TimeoutError):
             await asyncio.wait_for(view.ready.wait(), self.lobby_seconds)
         await self._remove_buttons(game)
