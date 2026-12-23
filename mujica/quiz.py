@@ -3,12 +3,14 @@ import random
 import re
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from itertools import zip_longest
 
 MIN_MESSAGES = 30
 MAX_MESSAGE_CHARS = 300
 MAX_TRANSCRIPT_CHARS = 60_000  # 控制每場的花費
+PERIODS = 20  # 對話太多時分成幾個時段平均取樣
 EXTRA_QUESTIONS = 5  # 多要幾題，核對後淘汰不合格的仍然夠用
 MAX_SCORE = 1000
 TAIPEI = timezone(timedelta(hours=8))
@@ -147,11 +149,11 @@ def frequent_authors(messages: Sequence[ChatMessage], opted_out: Collection[int]
 def build_transcript(messages: Sequence[ChatMessage], names: Mapping[int, str]) -> Transcript:
     """整理要送出的對話。只有 `names` 裡的成員會被納入，其他人被提到時顯示為「某人」。
 
-    內容過長時保留較新的訊息。
+    內容過長時從各個時段平均取用，每個時段保留較新的訊息。
     """
     authors = tuple(names)
     tokens = {user_id: f"USER{number}" for number, user_id in enumerate(authors, start=1)}
-    kept, total = [], 0
+    usable = []
     for message in sorted(messages, key=lambda m: m.id, reverse=True):
         text = clean_text(message.text) if message.author_id in names else None
         if text is None:
@@ -159,11 +161,28 @@ def build_transcript(messages: Sequence[ChatMessage], names: Mapping[int, str]) 
         # 先截短再換代號，並去掉被截斷的提及，否則 USER12 可能變成 USER1
         text = re.sub(r"<[^>]*$", "", text[:MAX_MESSAGE_CHARS]) if len(text) > MAX_MESSAGE_CHARS else text
         text = _USER_MENTION.sub(lambda match: tokens.get(int(match[1]), "某人"), text)
-        total += len(text)
-        if total > MAX_TRANSCRIPT_CHARS:
-            break
-        kept.append(ChatMessage(message.id, message.author_id, text, message.created_at, message.url, message.reply_to))
-    return Transcript(tuple(reversed(kept)), tuple(names.values()), authors)
+        usable.append(replace(message, text=text))
+    kept = sorted(_spread(usable), key=lambda m: m.id)
+    return Transcript(tuple(kept), tuple(names.values()), authors)
+
+
+def _spread(messages: Sequence[ChatMessage]) -> list[ChatMessage]:
+    """在字數上限內，從各時段輪流取訊息；`messages` 由新到舊。"""
+    if sum(len(message.text) for message in messages) <= MAX_TRANSCRIPT_CHARS:
+        return list(messages)
+    newest, oldest = messages[0].created_at, messages[-1].created_at
+    period = (newest - oldest) / PERIODS or timedelta(seconds=1)
+    groups: dict[int, list[ChatMessage]] = {}
+    for message in messages:
+        groups.setdefault(min((newest - message.created_at) // period, PERIODS - 1), []).append(message)
+    kept, total = [], 0
+    for turn in zip_longest(*groups.values()):
+        for message in filter(None, turn):
+            total += len(message.text)
+            if total > MAX_TRANSCRIPT_CHARS:
+                return kept
+            kept.append(message)
+    return kept
 
 
 def _squash(text: str) -> str:

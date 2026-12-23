@@ -1,5 +1,6 @@
 import random
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -101,6 +102,17 @@ def test_long_history_keeps_the_newest_messages_in_order():
     transcript = build_transcript([_chat(n, 11, "字" * 300) for n in range(1, 301)], NAMES)
     ids = [m.id for m in transcript.messages]
     assert ids == sorted(ids) and ids[-1] == 300
+    assert sum(len(m.text) for m in transcript.messages) <= MAX_TRANSCRIPT_CHARS
+
+
+def test_long_history_is_spread_over_the_whole_period():
+    """最近的訊息再多，也不能把一年前的對話擠掉。"""
+    old = [replace(_chat(n, 11, "字" * 300), created_at=WHEN - timedelta(days=366 - n)) for n in range(1, 366)]
+    recent = [_chat(n, 11, "字" * 300) for n in range(1000, 1400)]
+    transcript = build_transcript(old + recent, NAMES)
+    ids = [m.id for m in transcript.messages]
+    assert ids == sorted(ids) and ids[-1] == 1399
+    assert ids[0] <= 19 and sum(n < 1000 for n in ids) > len(ids) / 2
     assert sum(len(m.text) for m in transcript.messages) <= MAX_TRANSCRIPT_CHARS
 
 

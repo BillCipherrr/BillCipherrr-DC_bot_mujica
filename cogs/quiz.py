@@ -19,6 +19,7 @@ import database
 from mujica.quiz import (
     EXTRA_QUESTIONS,
     MIN_MESSAGES,
+    PERIODS,
     RESPONSE_SCHEMA,
     SYSTEM_PROMPT,
     ChatMessage,
@@ -33,7 +34,9 @@ from mujica.urls import truncate
 from services.llm import LLMError, generate_json, is_configured
 from views.quiz_view import LETTERS, LobbyView, QuestionView, RevealView
 
-HISTORY_LIMIT = 2000
+HISTORY_LIMIT = 2000  # 先讀最新的這些訊息
+SAMPLE_LIMIT = 100  # 還沒讀到指定天數時，其餘時間分成 PERIODS 段，每段再讀這麼多
+MAX_DAYS = 365
 MAX_MEMBERS = 100  # Discord 一次最多查詢 100 位成員
 MIN_QUESTIONS = 3
 DAILY_GAMES = 5  # 每個伺服器 24 小時內
@@ -122,12 +125,12 @@ class QuizCog(commands.Cog):
         await interaction.response.send_message("✅ 從下一場開始，您的訊息可以用來出題。", ephemeral=True)
 
     @quiz_group.command(name="start", description="讓 AI 根據這個頻道的對話出題，開一場問答遊戲")
-    @app_commands.describe(questions="題數（預設 10）", days="使用最近幾天的對話（預設 30）")
+    @app_commands.describe(questions="題數（3～20，預設 10）", days="使用最近幾天的對話（1～365，預設 30；填 365 就是一年）")
     async def start(
         self,
         interaction: discord.Interaction,
         questions: app_commands.Range[int, MIN_QUESTIONS, 20] = 10,
-        days: app_commands.Range[int, 1, 365] = 30,
+        days: app_commands.Range[int, 1, MAX_DAYS] = 30,
     ):
         guild, channel = interaction.guild, interaction.channel
         if not database.is_quiz_channel(guild.id, channel.id):
@@ -236,13 +239,29 @@ class QuizCog(commands.Cog):
             raise QuizError("這段對話出不了足夠的題目，可以把 `days` 調大再試一次。")
         return quiz
 
-    @staticmethod
-    async def _read_history(channel, days: int) -> list[ChatMessage]:
+    async def _read_history(self, channel, days: int) -> list[ChatMessage]:
+        """讀取最近 `days` 天的對話；訊息太多時，較舊的部分分段取樣，才能涵蓋整段時間。"""
         cutoff = discord.utils.utcnow() - timedelta(days=days)
-        messages = []
-        async for message in channel.history(limit=HISTORY_LIMIT):  # 由新到舊
-            if message.created_at < cutoff:
-                break
+        messages, oldest = await self._read_period(channel, cutoff, None, HISTORY_LIMIT)
+        if oldest is not None:
+            period = (oldest - cutoff) / PERIODS
+            for number in range(PERIODS):
+                end = oldest - period * number
+                sample, _ = await self._read_period(channel, end - period, end, SAMPLE_LIMIT)
+                messages += sample
+        # 分段的交界可能讀到同一則
+        return list({message.id: message for message in messages}.values())
+
+    @staticmethod
+    async def _read_period(
+        channel, start: datetime, end: datetime | None, limit: int
+    ) -> tuple[list[ChatMessage], datetime | None]:
+        """由新到舊讀取一段時間。達到 `limit` 而沒讀完時，一併回傳讀到的最舊時間。"""
+        messages, count, oldest = [], 0, None
+        async for message in channel.history(limit=limit, before=end):
+            if message.created_at < start:
+                return messages, None
+            count, oldest = count + 1, message.created_at
             if message.author.bot or message.webhook_id or message.type not in (
                 discord.MessageType.default, discord.MessageType.reply
             ):
@@ -255,7 +274,7 @@ class QuizCog(commands.Cog):
                 url=message.jump_url,
                 reply_to=message.reference.message_id if message.reference else None,
             ))
-        return messages
+        return messages, oldest if count == limit else None
 
     # --- 遊戲流程 ---
 
