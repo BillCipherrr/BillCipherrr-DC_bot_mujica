@@ -115,9 +115,10 @@ class FakeTextChannel:
         self.sent_messages = []
         self.past_messages = []  # history() 的內容，由舊到新
 
-    async def history(self, *, limit=100):
+    async def history(self, *, limit=100, before=None):
         """和真實 API 一樣由新到舊、最多 limit 則。"""
-        for message in self.past_messages[::-1][:limit]:
+        messages = [m for m in self.past_messages[::-1] if before is None or m.created_at < before]
+        for message in messages[:limit]:
             await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
             yield message
 

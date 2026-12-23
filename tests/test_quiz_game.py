@@ -184,6 +184,20 @@ async def test_old_bot_webhook_system_and_departed_messages_are_ignored(cog, hos
     assert "#30 " in ai.prompts[0]
 
 
+async def test_busy_channel_still_covers_the_whole_period(cog, host):
+    """一年內的訊息遠超過讀取上限時，仍要讀到最早的時段，而且不重複。"""
+    member = FakeMember(name="阿強")
+    host.channel.past_messages = [
+        _message(member, "太舊", days_ago=366),
+        *(_message(member, f"第 {n} 則", days_ago=364 * (1 - n / 6000)) for n in range(6000)),
+    ]
+    messages = await cog._read_history(host.channel, 365)
+    ages = [(discord.utils.utcnow() - m.created_at).days for m in messages]
+    assert max(ages) > 340 and "太舊" not in [m.text for m in messages]
+    assert all(any(low <= age < low + 30 for age in ages) for low in range(0, 360, 30))
+    assert len({m.id for m in messages}) == len(messages) <= 4000
+
+
 async def test_not_enough_messages_skips_the_ai_and_allows_a_new_game(cog, host, ai):
     host.channel.past_messages = host.channel.past_messages[:29]
     await start(cog, host)
