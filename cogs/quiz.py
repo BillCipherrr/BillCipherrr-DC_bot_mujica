@@ -1,14 +1,15 @@
-"""問答遊戲：用頻道的歷史訊息出「這句話是誰說的」。
+"""問答遊戲：由 AI 根據頻道的歷史對話出題，公布答案時附上來源訊息。
 
-訊息只在開局時讀進記憶體，遊戲結束就丟棄，不寫入資料庫或日誌。
+訊息只在開局時讀進記憶體並送給 Gemini，遊戲結束就丟棄，不寫入資料庫或日誌。
 """
 import asyncio
 import logging
+import os
 import random
-from collections import Counter
+import time
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import discord
 from discord import app_commands
@@ -16,19 +17,27 @@ from discord.ext import commands
 
 import database
 from mujica.quiz import (
-    MIN_AUTHORS,
+    EXTRA_QUESTIONS,
+    MIN_MESSAGES,
+    RESPONSE_SCHEMA,
+    SYSTEM_PROMPT,
     ChatMessage,
     Question,
     answer_score,
-    build_who_said,
+    build_transcript,
+    check_questions,
+    frequent_authors,
     ranking,
-    usable_messages,
 )
-from views.quiz_view import LETTERS, LobbyView, QuestionView
+from mujica.urls import truncate
+from services.llm import LLMError, generate_json, is_configured
+from views.quiz_view import LETTERS, LobbyView, QuestionView, RevealView
 
 HISTORY_LIMIT = 2000
 MAX_MEMBERS = 100  # Discord 一次最多查詢 100 位成員
 MIN_QUESTIONS = 3
+DAILY_GAMES = 5  # 每個伺服器 24 小時內
+DEFAULT_BUDGET = 8.0  # 所有伺服器合計，每月（UTC）美元
 MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
 NO_MENTIONS = discord.AllowedMentions.none()
 
@@ -46,10 +55,22 @@ class QuizGame:
     message: discord.Message | None = None
 
 
+class QuizError(Exception):
+    """無法開局；訊息可以直接顯示給使用者。"""
+
+
+def monthly_budget() -> float:
+    try:
+        return float(os.getenv("QUIZ_MONTHLY_BUDGET_USD") or DEFAULT_BUDGET)
+    except ValueError:
+        logging.getLogger(__name__).warning("QUIZ_MONTHLY_BUDGET_USD 不是數字，改用 %s", DEFAULT_BUDGET)
+        return DEFAULT_BUDGET
+
+
 class QuizCog(commands.Cog):
     lobby_seconds = 30.0
-    question_seconds = 20.0
-    reveal_seconds = 7.0
+    question_seconds = 25.0
+    reveal_seconds = 12.0
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -67,8 +88,8 @@ class QuizCog(commands.Cog):
 
     # --- 指令 ---
 
-    @quiz_group.command(name="setup", description="[管理員] 允許或禁止用目前頻道的對話出題")
-    @app_commands.describe(enabled="是否允許讀取這個頻道的歷史訊息來出題")
+    @quiz_group.command(name="setup", description="[管理員] 允許或禁止 AI 用目前頻道的對話出題")
+    @app_commands.describe(enabled="是否允許讀取這個頻道的歷史訊息，並傳送給 Google Gemini 出題")
     async def setup_channel(self, interaction: discord.Interaction, enabled: bool):
         if not interaction.user.guild_permissions.manage_guild:
             await interaction.response.send_message("❌ 您需要擁有「管理伺服器」的權限才能進行此操作。", ephemeral=True)
@@ -77,18 +98,20 @@ class QuizCog(commands.Cog):
         if enabled:
             text = (
                 "✅ 已開放這個頻道玩問答遊戲，使用 `/quiz start` 開局。\n"
-                "開局時機器人會讀取這個頻道的歷史訊息來出題，不會保存內容。"
-                "不想被出題的成員可以使用 `/quiz optout`。"
+                "開局時機器人會讀取這個頻道的歷史訊息，把成員名稱換成代號後傳送給 Google Gemini 出題，"
+                "機器人不會保存內容。不想參與的成員可以使用 `/quiz optout`。\n"
+                "⚠️ 依 Gemini 的使用條款，請只在成員都年滿 18 歲的伺服器開放。"
             )
         else:
             text = "✅ 已關閉這個頻道的問答遊戲，之後不會再讀取這裡的訊息。"
         await interaction.response.send_message(text)
 
-    @quiz_group.command(name="optout", description="不要用我說過的話出題（所有伺服器都適用）")
+    @quiz_group.command(name="optout", description="不要讀取我的訊息來出題（所有伺服器都適用）")
     async def optout(self, interaction: discord.Interaction):
         database.set_quiz_optout(interaction.user.id, True)
         await interaction.response.send_message(
-            "✅ 從下一場開始，不會再用您的訊息出題，您也不會出現在選項裡。您仍然可以參加遊戲。\n"
+            "✅ 從下一場開始，不會再把您的訊息傳送給 AI 或用來出題。您仍然可以參加遊戲。\n"
+            "其他人的訊息如果直接打出您的名字，仍可能被用到。\n"
             "想恢復時請使用 `/quiz optin`。",
             ephemeral=True,
         )
@@ -98,7 +121,7 @@ class QuizCog(commands.Cog):
         database.set_quiz_optout(interaction.user.id, False)
         await interaction.response.send_message("✅ 從下一場開始，您的訊息可以用來出題。", ephemeral=True)
 
-    @quiz_group.command(name="start", description="用這個頻道的對話開一場「這句話是誰說的」")
+    @quiz_group.command(name="start", description="讓 AI 根據這個頻道的對話出題，開一場問答遊戲")
     @app_commands.describe(questions="題數（預設 10）", days="使用最近幾天的對話（預設 30）")
     async def start(
         self,
@@ -116,6 +139,11 @@ class QuizCog(commands.Cog):
         if missing:
             await interaction.response.send_message(f"❌ 機器人在這個頻道缺少權限：{'、'.join(missing)}。", ephemeral=True)
             return
+        if not is_configured():
+            await interaction.response.send_message(
+                "❌ 問答遊戲尚未設定完成，請聯絡機器人管理員設定 `GEMINI_API_KEY`。", ephemeral=True
+            )
+            return
         if guild.id in self.games:
             await interaction.response.send_message("❌ 這個伺服器已經有一場遊戲在進行。", ephemeral=True)
             return
@@ -128,16 +156,11 @@ class QuizCog(commands.Cog):
             if game.stopped:
                 await interaction.followup.send("⏹️ 遊戲已取消。", ephemeral=True)
                 return
-            if len(quiz) < MIN_QUESTIONS:
-                await interaction.followup.send(
-                    f"❌ 最近 {days} 天可以出題的對話不夠，至少要有 {MIN_AUTHORS} 位成員說過話。"
-                    "可以把 `days` 調大再試一次。",
-                    ephemeral=True,
-                )
-                return
             await interaction.followup.send(f"✅ 已準備好 {len(quiz)} 題。", ephemeral=True)
             if not game.stopped:
                 game.task = asyncio.create_task(self._run(guild.id, channel, game, quiz, days))
+        except (QuizError, LLMError) as e:
+            await interaction.followup.send(f"❌ {e}", ephemeral=True)
         except discord.HTTPException as e:
             self.logger.error("問答遊戲準備失敗", exc_info=e)
             if interaction.response.is_done():
@@ -173,20 +196,45 @@ class QuizCog(commands.Cog):
         }
         return [name for name, allowed in required.items() if not allowed]
 
+    @staticmethod
+    def _check_limits(guild_id: int):
+        if database.count_quiz_usage(guild_id, time.time() - 24 * 3600) >= DAILY_GAMES:
+            raise QuizError(f"這個伺服器 24 小時內已經出過 {DAILY_GAMES} 場題目，請晚點再玩。")
+        month = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        if database.get_quiz_cost(month.timestamp()) >= monthly_budget():
+            raise QuizError("本月的 AI 出題額度已經用完，下個月再來玩。")
+
     async def _prepare(self, guild: discord.Guild, channel, count: int, days: int) -> list[Question]:
-        opted_out = database.get_quiz_optouts()
-        messages = usable_messages(await self._read_history(channel, days), opted_out)
-        authors = [user_id for user_id, _ in Counter(m.author_id for m in messages).most_common(MAX_MEMBERS)]
-        if len(authors) < MIN_AUTHORS:
-            return []
+        """讀取對話並請 AI 出題；無法開局時丟出 QuizError 或 LLMError。"""
+        self._check_limits(guild.id)
+        messages = await self._read_history(channel, days)
+        authors = frequent_authors(messages, database.get_quiz_optouts(), MAX_MEMBERS)
+        names = {}
+        if authors:
+            try:
+                # 只用還在伺服器裡的人的訊息，順便取得伺服器暱稱
+                members = await guild.query_members(user_ids=authors, limit=MAX_MEMBERS, cache=False)
+            except asyncio.TimeoutError:
+                raise QuizError("查詢伺服器成員逾時，請稍後再試。") from None
+            names = {member.id: member.display_name for member in members}
+
+        transcript = build_transcript(messages, names)
+        if len(transcript.messages) < MIN_MESSAGES:
+            raise QuizError(
+                f"最近 {days} 天可以出題的對話不夠，至少要有 {MIN_MESSAGES} 則訊息。可以把 `days` 調大再試一次。"
+            )
         try:
-            # 只用還在伺服器裡的人出題，順便取得伺服器暱稱
-            members = await guild.query_members(user_ids=authors, limit=MAX_MEMBERS, cache=False)
-        except asyncio.TimeoutError:
-            self.logger.warning("查詢成員逾時（guild %s）", guild.id)
-            return []
-        names = {member.id: member.display_name for member in members}
-        return build_who_said(messages, names, count, self.rng)
+            result = await generate_json(SYSTEM_PROMPT, transcript.prompt(count + EXTRA_QUESTIONS), RESPONSE_SCHEMA)
+        except LLMError as e:
+            if e.cost:
+                database.log_quiz_usage(guild.id, e.cost)
+            raise
+        database.log_quiz_usage(guild.id, result.cost)
+        quiz = check_questions(result.data, transcript, count, self.rng)
+        self.logger.info("問答遊戲出題：%d 題合格，估計花費 US$%.3f", len(quiz), result.cost)
+        if len(quiz) < MIN_QUESTIONS:
+            raise QuizError("這段對話出不了足夠的題目，可以把 `days` 調大再試一次。")
+        return quiz
 
     @staticmethod
     async def _read_history(channel, days: int) -> list[ChatMessage]:
@@ -199,7 +247,14 @@ class QuizCog(commands.Cog):
                 discord.MessageType.default, discord.MessageType.reply
             ):
                 continue
-            messages.append(ChatMessage(message.author.id, message.clean_content, message.jump_url))
+            messages.append(ChatMessage(
+                id=message.id,
+                author_id=message.author.id,
+                text=message.content,
+                created_at=message.created_at,
+                url=message.jump_url,
+                reply_to=message.reference.message_id if message.reference else None,
+            ))
         return messages
 
     # --- 遊戲流程 ---
@@ -211,6 +266,7 @@ class QuizCog(commands.Cog):
             for number, question in enumerate(quiz, start=1):
                 await self._ask(channel, game, question, number, len(quiz))
                 await asyncio.sleep(self.reveal_seconds)
+                await self._remove_buttons(game)
             await channel.send(embed=self._final_embed(game), allowed_mentions=NO_MENTIONS)
         except asyncio.CancelledError:
             await self._remove_buttons(game)
@@ -239,15 +295,15 @@ class QuizCog(commands.Cog):
         """等玩家加入；沒有人加入時回傳 False。"""
         view = game.view = LobbyView(game.host_id, game.players)
         embed = discord.Embed(
-            title="🎮 這句話是誰說的？",
+            title="🎮 群組問答：你還記得我們聊過什麼嗎？",
             description=(
                 f"共 {count} 題，每題 {self.question_seconds:.0f} 秒，答得越快分數越高。\n"
-                f"題目來自這個頻道最近 {days} 天的對話。\n\n"
+                f"題目由 AI 根據這個頻道最近 {days} 天的對話產生，可能有誤。\n\n"
                 f"按「加入」參加，{self.lobby_seconds:.0f} 秒後開始。"
             ),
             color=discord.Color.blurple(),
         )
-        embed.set_footer(text="不想被出題？使用 /quiz optout")
+        embed.set_footer(text="不想讓自己的訊息被用來出題？使用 /quiz optout")
         game.message = await channel.send(embed=embed, view=view)
         with suppress(asyncio.TimeoutError):
             await asyncio.wait_for(view.ready.wait(), self.lobby_seconds)
@@ -273,17 +329,25 @@ class QuizCog(commands.Cog):
                 winners[user_id] = answer_score(elapsed, self.question_seconds)
                 game.scores[user_id] = game.scores.get(user_id, 0) + winners[user_id]
 
+        def void() -> discord.Embed:
+            for user_id, score in winners.items():
+                game.scores[user_id] -= score
+            embed = self._reveal_embed(game, question, {}, number, total)
+            embed.set_footer(text="🚩 這題不計分")
+            return embed
+
         embed = self._reveal_embed(game, question, winners, number, total)
+        view = game.view = RevealView(game.host_id, void)
         try:
-            await game.message.edit(embed=embed, view=None)
+            await game.message.edit(embed=embed, view=view)
         except discord.NotFound:  # 題目訊息被刪掉了
-            game.message = await channel.send(embed=embed, allowed_mentions=NO_MENTIONS)
+            game.message = await channel.send(embed=embed, view=view, allowed_mentions=NO_MENTIONS)
 
     @staticmethod
     def _question_embed(question: Question, number: int, total: int) -> discord.Embed:
         return discord.Embed(
-            title=f"第 {number}／{total} 題：這句話是誰說的？",
-            description=f"「{discord.utils.escape_markdown(question.text)}」",
+            title=f"第 {number}／{total} 題",
+            description=f"**{discord.utils.escape_markdown(question.text)}**",
             color=discord.Color.blurple(),
         )
 
@@ -292,10 +356,14 @@ class QuizCog(commands.Cog):
     ) -> discord.Embed:
         embed = self._question_embed(question, number, total)
         embed.color = discord.Color.green()
-        name = discord.utils.escape_markdown(question.options[question.answer])
+        answer = discord.utils.escape_markdown(question.options[question.answer])
+        explanation = discord.utils.escape_markdown(question.explanation)
+        embed.add_field(name="答案", value=f"**{LETTERS[question.answer]}. {answer}**\n{explanation}", inline=False)
+        author = discord.utils.escape_markdown(question.source_author)
+        source = discord.utils.escape_markdown(truncate(question.source_text, 200))
         embed.add_field(
-            name="答案",
-            value=f"**{LETTERS[question.answer]}. {name}**\n[回去看當時的對話]({question.source_url})",
+            name="來源",
+            value=f"{author}：「{source}」\n[跳到當時的對話]({question.source_url})",
             inline=False,
         )
         fastest = sorted(winners.items(), key=lambda item: -item[1])

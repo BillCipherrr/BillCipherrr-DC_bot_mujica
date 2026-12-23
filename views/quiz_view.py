@@ -73,6 +73,28 @@ class QuestionView(discord.ui.View):
         await interaction.response.send_message(reply, ephemeral=True)
 
 
+class RevealView(discord.ui.View):
+    """公布答案後的按鈕：AI 出錯時，開局的人或管理員可以讓這題不計分。"""
+
+    def __init__(self, host_id: int, on_void):
+        super().__init__(timeout=None)  # 時間由遊戲流程控制
+        self.host_id = host_id
+        self.on_void = on_void
+        self.voided = False
+
+    @discord.ui.button(label="題目有誤，不計分", emoji="🚩", style=discord.ButtonStyle.secondary)
+    async def void(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.user.id != self.host_id and not interaction.user.guild_permissions.manage_guild:
+            await interaction.response.send_message("❌ 只有開局的人或管理員可以取消這題的分數。", ephemeral=True)
+            return
+        if self.voided or self.is_finished():
+            await interaction.response.send_message("⌛ 這題已經處理完了。", ephemeral=True)
+            return
+        self.voided = True  # 必須在 await 之前設定，否則連點兩下會扣兩次分數
+        self.stop()
+        await interaction.response.edit_message(embed=self.on_void(), view=None)
+
+
 class AnswerButton(discord.ui.Button):
     def __init__(self, index: int, option: str):
         super().__init__(label=truncate(f"{LETTERS[index]}. {option}", 80), style=discord.ButtonStyle.primary)

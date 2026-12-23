@@ -80,6 +80,9 @@ Create a `.env` file in the project root:
 DISCORD_TOKEN=your_discord_bot_token_here
 YOUTUBE_API_KEY=your_youtube_api_key_here
 # Optional
+GEMINI_API_KEY=your_gemini_key_for_quiz  # must be a paid-tier key; free-tier content is used to improve Google products
+QUIZ_MODEL=gemini-3.8-flash
+QUIZ_MONTHLY_BUDGET_USD=8
 ALERT_WEBHOOK_URL=discord_webhook_url_for_alerts
 BACKUP_DIR=backup_folder (default ./backups; another disk is recommended)
 ```
@@ -191,13 +194,13 @@ This stops both units, removes autostart-on-boot, deletes the unit files, and cl
 - `/history server` - View server-wide listening history
 
 ### Quiz Commands
-Guess who said a line picked from the channel's own history. Needs at least 3 members who have talked in the channel, and the bot needs the Read Message History permission.
+Google Gemini writes multiple-choice questions about the channel's past conversations, and each answer links to the message it came from. Needs at least 30 usable messages, and the bot needs the Read Message History permission. Limited to 5 games per server every 24 hours.
 - `/quiz start [questions] [days]` - Start a game (default: 10 questions from the last 30 days)
 - `/quiz stop` - End the current game (host or admins)
-- `/quiz optout`, `/quiz optin` - Stop / resume using your own messages as questions
+- `/quiz optout`, `/quiz optin` - Stop / resume having your own messages read and sent to the AI
 
 ### Admin Commands
-- `/quiz setup <enabled>` - Allow or forbid questions from the current channel's history, off by default (requires Manage Server permission)
+- `/quiz setup <enabled>` - Allow or forbid sending the current channel's history to Gemini, off by default. Only enable it in servers where every member is 18 or older (requires Manage Server permission)
 - `/settings` - Open bot settings panel (requires Manage Server permission)
   - Toggle playlist support on/off
 - `/music_debug` - Toggle music system debug logging (requires Manage Server permission)

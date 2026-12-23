@@ -252,7 +252,7 @@
       <li>每個伺服器獨立的音量與播放清單設定。</li>
       <li>播放紀錄查詢（歷史紀錄、個人/伺服器熱門歌曲統計）。</li>
       <li>以 MiniMax 語音合成 API 提供的 <code>/tts</code> 文字轉語音指令。</li>
-      <li>以頻道歷史訊息出題的 <code>/quiz</code> 問答遊戲。此功能預設關閉，由伺服器管理員決定開放哪些頻道，並應告知成員；成員可用 <code>/quiz optout</code> 退出。</li>
+      <li>以頻道歷史訊息出題的 <code>/quiz</code> 問答遊戲。題目由 AI 產生，可能有誤。此功能預設關閉，由伺服器管理員決定開放哪些頻道，並應告知成員；僅限成員皆年滿 18 歲的伺服器開放。成員可用 <code>/quiz optout</code> 退出。</li>
     </ul>
     <p class="soft">本服務目前公開邀請，任何 Discord 伺服器管理員皆可將 Mujica 加入其伺服器使用。</p>
   </section>
@@ -305,6 +305,7 @@
       <li><strong>YouTube / yt-dlp 支援之串流網站</strong>：用於解析與播放音訊來源。</li>
       <li><strong>YouTube Data API</strong>：用於在歷史紀錄不足時，輔助產生歌曲推薦。</li>
       <li><strong>MiniMax 語音合成 API</strong>：使用 <code>/tts</code> 指令時，您輸入的文字內容會傳送至 MiniMax 以產生語音，請避免輸入您不希望傳送給第三方服務之敏感內容。</li>
+      <li><strong>Google Gemini API</strong>：使用 <code>/quiz start</code> 時，管理員開放之頻道的近期對話會傳送至 Google 以產生題目。</li>
     </ul>
   </section>
 
