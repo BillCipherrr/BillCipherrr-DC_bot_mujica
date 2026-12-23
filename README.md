@@ -190,7 +190,14 @@ This stops both units, removes autostart-on-boot, deletes the unit files, and cl
 - `/history user [user]` - View a user's listening history in this server
 - `/history server` - View server-wide listening history
 
+### Quiz Commands
+Guess who said a line picked from the channel's own history. Needs at least 3 members who have talked in the channel, and the bot needs the Read Message History permission.
+- `/quiz start [questions] [days]` - Start a game (default: 10 questions from the last 30 days)
+- `/quiz stop` - End the current game (host or admins)
+- `/quiz optout`, `/quiz optin` - Stop / resume using your own messages as questions
+
 ### Admin Commands
+- `/quiz setup <enabled>` - Allow or forbid questions from the current channel's history, off by default (requires Manage Server permission)
 - `/settings` - Open bot settings panel (requires Manage Server permission)
   - Toggle playlist support on/off
 - `/music_debug` - Toggle music system debug logging (requires Manage Server permission)
@@ -204,9 +211,11 @@ BillCipherrr-DC_bot_mujica/
 ├── requirements.txt       # Python dependencies
 ├── cogs/
 │   ├── music.py          # Music playback logic
+│   ├── quiz.py           # Quiz game
 │   └── history.py        # History tracking commands
 └── views/
     ├── player_view.py    # Interactive player UI
+    ├── quiz_view.py      # Quiz lobby and answer buttons
     └── settings_view.py  # Admin settings panel
 ```
 
@@ -229,6 +238,7 @@ BillCipherrr-DC_bot_mujica/
 5. Copy the bot token to your `.env` file
 6. Invite the bot with these permissions:
    - Send Messages
+   - Read Message History (used by the quiz)
    - Embed Links
    - Connect
    - Speak

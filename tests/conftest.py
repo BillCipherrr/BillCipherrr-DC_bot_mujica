@@ -113,8 +113,15 @@ class FakeTextChannel:
     def __init__(self, channel_id=None):
         self.id = channel_id or next_id()
         self.sent_messages = []
+        self.past_messages = []  # history() 的內容，由舊到新
 
-    async def send(self, content=None, embed=None, view=None):
+    async def history(self, *, limit=100):
+        """和真實 API 一樣由新到舊、最多 limit 則。"""
+        for message in self.past_messages[::-1][:limit]:
+            await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
+            yield message
+
+    async def send(self, content=None, embed=None, view=None, allowed_mentions=None):
         await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
         check_message_limits(content, embed)
         msg = FakeMessage(content=content, embed=embed, view=view)
@@ -260,6 +267,13 @@ class FakeGuild:
     def get_member(self, user_id):
         return self._members.get(user_id)
 
+    async def query_members(self, *, user_ids, limit=5, cache=True):
+        await asyncio.sleep(0)  # 真實的網路呼叫一定會讓出控制權
+        if not user_ids:
+            raise ValueError("user_ids must contain at least 1 value")
+        # 已離開的人不會出現在結果裡；Discord 一次最多回傳 100 人
+        return [self._members[i] for i in user_ids if i in self._members][:min(100, limit)]
+
     def add_channel(self, channel):
         self._channels[channel.id] = channel
 
@@ -327,6 +341,7 @@ class FakeInteraction:
         self.guild = guild
         self.channel = channel
         self.user = user
+        self.app_permissions = discord.Permissions.all()
         self.response = FakeResponse(self)
         self.followup = FakeFollowup(self.response)
 
