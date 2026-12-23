@@ -1,3 +1,7 @@
+import importlib.util
+import re
+from pathlib import Path
+
 import mujica.ytdlp as ytdlp_module
 from mujica import urls
 
@@ -69,3 +73,23 @@ def test_normalize_title_for_dedup_strips_punctuation_and_case():
     assert urls.normalize_title_for_dedup(
         "  Song Title!! (Official MV) "
     ) == urls.normalize_title_for_dedup("song title official mv")
+
+
+def test_cookiefile_applies_to_both_info_extract_and_stream(monkeypatch):
+    """/play 的資訊提取階段同樣會被 YouTube 要求登入，必須也帶 cookies。
+
+    載入一份獨立的模組副本，不 reload 原本的模組，避免其他模組手上的設定變成舊物件。
+    """
+    monkeypatch.setenv("YTDLP_COOKIEFILE", "/tmp/cookies.txt")
+    spec = importlib.util.spec_from_file_location("ytdlp_copy", ytdlp_module.__file__)
+    copy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(copy)
+    assert copy.YDL_OPTS_INFO_EXTRACT["cookiefile"] == "/tmp/cookies.txt"
+    assert copy.YDL_OPTS_STREAM["cookiefile"] == "/tmp/cookies.txt"
+
+
+def test_playback_dependencies_are_pinned():
+    """沒寫版本時 Dependabot 不會開 PR，部署的 pip install 也不會升級已安裝的套件。"""
+    requirements = (Path(__file__).parent.parent / "requirements.txt").read_text()
+    for package in (r"yt-dlp\[default\]", r"discord\.py\[voice\]"):
+        assert re.search(rf"^{package}==\S+$", requirements, re.MULTILINE), package

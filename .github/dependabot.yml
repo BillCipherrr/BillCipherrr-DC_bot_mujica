@@ -3,7 +3,7 @@ updates:
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "daily"  # yt-dlp 需要盡快跟上影音網站的改版
     allow:
       - dependency-name: "discord.py"
       - dependency-name: "yt-dlp"

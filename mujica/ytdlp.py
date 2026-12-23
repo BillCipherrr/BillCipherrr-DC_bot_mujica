@@ -57,6 +57,7 @@ YDL_OPTS_STREAM = {
 # 允許透過環境變數提供 cookies，處理需登入/受限資源（例如部份 Google Drive 連結）
 YTDLP_COOKIEFILE = os.getenv("YTDLP_COOKIEFILE")
 if YTDLP_COOKIEFILE:
+    YDL_OPTS_INFO_EXTRACT['cookiefile'] = YTDLP_COOKIEFILE
     YDL_OPTS_STREAM['cookiefile'] = YTDLP_COOKIEFILE
 
 # FFmpeg 選項
