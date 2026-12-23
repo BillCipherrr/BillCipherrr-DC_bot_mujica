@@ -80,6 +80,9 @@ pip install -r requirements.txt
 DISCORD_TOKEN=你的Discord機器人Token
 YOUTUBE_API_KEY=你的YouTube_API金鑰
 # 以下為選填
+GEMINI_API_KEY=問答遊戲使用的Gemini_API金鑰（必須是付費層，免費層會用內容改進Google產品）
+QUIZ_MODEL=問答遊戲使用的模型（預設 gemini-3.8-flash）
+QUIZ_MONTHLY_BUDGET_USD=問答遊戲每月花費上限，美元（預設 8）
 ALERT_WEBHOOK_URL=接收異常通知的Discord_webhook網址
 BACKUP_DIR=資料庫備份資料夾（預設 ./backups，建議放在另一顆硬碟）
 ```
@@ -191,13 +194,13 @@ sudo systemctl reset-failed
 - `/history server` - 查看伺服器的聆聽記錄
 
 ### 問答遊戲指令
-用頻道的歷史對話出題，猜「這句話是誰說的」。需要至少 3 位成員在頻道裡說過話，機器人需要「讀取訊息歷史」權限。
+由 Google Gemini 根據頻道的歷史對話出四選一的題目，公布答案時附上來源訊息連結。頻道裡至少要有 30 則可用的訊息，機器人需要「讀取訊息歷史」權限。每個伺服器 24 小時內最多 5 場。
 - `/quiz start [題數] [天數]` - 開一場遊戲（預設 10 題、最近 30 天的對話）
 - `/quiz stop` - 結束進行中的遊戲（開局的人或管理員）
-- `/quiz optout`、`/quiz optin` - 不要／恢復用自己的訊息出題
+- `/quiz optout`、`/quiz optin` - 不要／恢復讓自己的訊息被讀取與傳送給 AI
 
 ### 管理員指令
-- `/quiz setup <是否開放>` - 允許或禁止用目前頻道的對話出題，預設禁止（需要管理伺服器權限）
+- `/quiz setup <是否開放>` - 允許或禁止把目前頻道的對話傳送給 Gemini 出題，預設禁止。請只在成員都年滿 18 歲的伺服器開放（需要管理伺服器權限）
 - `/settings` - 開啟機器人設定面板（需要管理伺服器權限）
   - 切換播放列表支援開關
 - `/music_debug` - 切換音樂系統除錯日誌模式（需要管理伺服器權限）

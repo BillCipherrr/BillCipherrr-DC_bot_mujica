@@ -189,6 +189,7 @@
           <tr><td>伺服器設定</td><td>伺服器 ID、播放列表與除錯開關</td><td>管理員變更設定時</td></tr>
           <tr><td>問答遊戲設定</td><td>管理員開放出題的伺服器 ID 與頻道 ID</td><td>管理員使用 <code>/quiz setup</code> 時</td></tr>
           <tr><td>問答遊戲退出名單</td><td>Discord 使用者 ID</td><td>使用者使用 <code>/quiz optout</code> 時（<code>/quiz optin</code> 會刪除）</td></tr>
+          <tr><td>問答遊戲用量</td><td>伺服器 ID、出題時間、估計費用（不含對話內容）</td><td>AI 出題時</td></tr>
         </tbody>
       </table>
     </div>
@@ -216,9 +217,10 @@
     <p>機器人平時僅會處理您明確使用的斜線指令與按鈕所帶來的資訊。唯一的例外是問答遊戲：</p>
     <ul>
       <li>此功能預設關閉，只有管理員以 <code>/quiz setup</code> 開放的頻道才適用。</li>
-      <li>有人使用 <code>/quiz start</code> 開局時，機器人會讀取該頻道最近的歷史訊息（最多 2,000 則），從中挑選句子作為題目，並在同一個頻道顯示原句、發言者名稱與原始訊息連結。</li>
-      <li>讀取的訊息只暫存在記憶體，遊戲結束後即捨棄，不寫入資料庫，也不會傳送給 Discord 以外的第三方。</li>
-      <li>您可以隨時使用 <code>/quiz optout</code>，之後的遊戲就不會再用您的訊息出題。</li>
+      <li>有人使用 <code>/quiz start</code> 開局時，機器人會讀取該頻道最近的歷史訊息（最多 2,000 則），傳送給 Google Gemini API 產生題目（見第 4 節），並在同一個頻道公布題目、答案、來源訊息的內容、發言者名稱與原始訊息連結。</li>
+      <li>傳送前會把成員名稱換成代號，並排除含有電子郵件或長串數字的訊息。訊息內文中直接打出的姓名或其他個人資訊無法完全去除。</li>
+      <li>機器人只把訊息暫存在記憶體，遊戲結束後即捨棄，不寫入資料庫。</li>
+      <li>您可以隨時使用 <code>/quiz optout</code>，之後的遊戲就不會再讀取或傳送您的訊息。</li>
     </ul>
   </section>
 
@@ -230,6 +232,7 @@
       <li><strong>YouTube 及其他串流網站（透過 yt-dlp）</strong>：為解析並播放音訊，機器人會向這些網站發出請求，請求內容為您提供的連結或搜尋關鍵字。</li>
       <li><strong>YouTube Data API</strong>：推薦功能在歷史紀錄不足時，會以歌曲標題作為關鍵字向該 API 查詢。</li>
       <li><strong>MiniMax 語音合成 API</strong>：使用 <code>/tts</code> 指令時，您輸入的文字會傳送給 MiniMax 以產生語音。生成的音檔僅以暫存檔形式用於播放，播放後即刪除。請勿輸入敏感個人資訊。</li>
+      <li><strong>Google Gemini API</strong>：在管理員開放的頻道使用 <code>/quiz start</code> 時，會傳送該頻道近期的對話以產生題目。本服務使用付費版 API；依 Google 的條款，付費版的內容不會用於改進其產品，但 Google 可能為偵測濫用與遵守法律而在有限期間內保留。</li>
     </ul>
   </section>
 

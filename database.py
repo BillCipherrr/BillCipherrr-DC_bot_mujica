@@ -56,15 +56,26 @@ def setup_database():
         )
     ''')
 
-    # 問答遊戲：管理員開放出題的頻道，以及不想被出題的使用者（不分伺服器）
+    # 問答遊戲：管理員開放出題的頻道，以及不想被出題的使用者（不分伺服器）。
+    # 舊的 quiz_channels 是在「不會傳給第三方」的說明下開放的，不能沿用到會傳給 Google 的版本
+    cursor.execute('DROP TABLE IF EXISTS quiz_channels')
     cursor.execute('''
-        CREATE TABLE IF NOT EXISTS quiz_channels (
+        CREATE TABLE IF NOT EXISTS quiz_ai_channels (
             guild_id INTEGER NOT NULL,
             channel_id INTEGER NOT NULL,
             PRIMARY KEY (guild_id, channel_id)
         )
     ''')
     cursor.execute('CREATE TABLE IF NOT EXISTS quiz_optouts (user_id INTEGER PRIMARY KEY)')
+    # 每次呼叫 AI 出題的估計花費，用來限制每日場次與每月花費
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS quiz_usage (
+            usage_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            cost_usd REAL NOT NULL
+        )
+    ''')
 
     conn.commit()
     conn.close()
@@ -235,13 +246,13 @@ def delete_playback_session(guild_id: int):
 def set_quiz_channel(guild_id: int, channel_id: int, enabled: bool):
     """設定這個頻道的對話能不能用來出題；預設不行。"""
     if enabled:
-        _execute("INSERT OR IGNORE INTO quiz_channels (guild_id, channel_id) VALUES (?, ?)", (guild_id, channel_id))
+        _execute("INSERT OR IGNORE INTO quiz_ai_channels (guild_id, channel_id) VALUES (?, ?)", (guild_id, channel_id))
     else:
-        _execute("DELETE FROM quiz_channels WHERE guild_id = ? AND channel_id = ?", (guild_id, channel_id))
+        _execute("DELETE FROM quiz_ai_channels WHERE guild_id = ? AND channel_id = ?", (guild_id, channel_id))
 
 
 def is_quiz_channel(guild_id: int, channel_id: int) -> bool:
-    return bool(_execute("SELECT 1 FROM quiz_channels WHERE guild_id = ? AND channel_id = ?", (guild_id, channel_id)))
+    return bool(_execute("SELECT 1 FROM quiz_ai_channels WHERE guild_id = ? AND channel_id = ?", (guild_id, channel_id)))
 
 
 def set_quiz_optout(user_id: int, opted_out: bool):
@@ -249,6 +260,23 @@ def set_quiz_optout(user_id: int, opted_out: bool):
         _execute("INSERT OR IGNORE INTO quiz_optouts (user_id) VALUES (?)", (user_id,))
     else:
         _execute("DELETE FROM quiz_optouts WHERE user_id = ?", (user_id,))
+
+
+def log_quiz_usage(guild_id: int, cost_usd: float):
+    _execute(
+        "INSERT INTO quiz_usage (guild_id, created_at, cost_usd) VALUES (?, ?, ?)",
+        (guild_id, int(time.time()), cost_usd),
+    )
+
+
+def count_quiz_usage(guild_id: int, since: float) -> int:
+    """這個伺服器從 `since`（epoch 秒）起用 AI 出題的次數。"""
+    return _execute("SELECT COUNT(*) FROM quiz_usage WHERE guild_id = ? AND created_at >= ?", (guild_id, since))[0][0]
+
+
+def get_quiz_cost(since: float) -> float:
+    """所有伺服器從 `since`（epoch 秒）起的估計花費（美元）。"""
+    return _execute("SELECT COALESCE(SUM(cost_usd), 0) FROM quiz_usage WHERE created_at >= ?", (since,))[0][0]
 
 
 def get_quiz_optouts() -> set[int]:

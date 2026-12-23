@@ -376,11 +376,15 @@ class FakeBot:
 @pytest.fixture(autouse=True)
 def isolate_environment(monkeypatch):
     """測試結果不能受開發者電腦影響：清掉會改變行為的環境變數，並擋下真實網路。"""
-    for name in ("MUSIC_DEBUG", "MINIMAX_API_KEY", "ALERT_WEBHOOK_URL", "BACKUP_DIR"):
+    for name in ("MUSIC_DEBUG", "MINIMAX_API_KEY", "GEMINI_API_KEY", "QUIZ_MODEL", "QUIZ_MONTHLY_BUDGET_USD", "ALERT_WEBHOOK_URL", "BACKUP_DIR"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(recommendation, "youtube", None)
 
+    connect = socket.socket.connect
+
     def blocked(self, address):
+        if self.family == getattr(socket, "AF_UNIX", None):  # 同一台電腦內的 socket 檔案，不算連網
+            return connect(self, address)
         raise AssertionError(f"離線測試不可以連網：{address}")
 
     monkeypatch.setattr(socket.socket, "connect", blocked)
