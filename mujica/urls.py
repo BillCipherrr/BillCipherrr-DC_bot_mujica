@@ -30,3 +30,8 @@ def extract_video_id(url: str):
 def normalize_title_for_dedup(title: str) -> str:
     cleaned = ''.join(ch for ch in title.lower() if ch.isalnum() or ch.isspace())
     return ' '.join(cleaned.split())
+
+
+def truncate(text: str, limit: int) -> str:
+    """截短文字以符合 Discord 的長度限制。"""
+    return text if len(text) <= limit else text[:limit - 1] + '…'

@@ -1,7 +1,7 @@
 import pytest
 
-import cogs.music as music_module
 import database
+from mujica import recommendation
 from mujica.song import Song
 
 
@@ -23,7 +23,7 @@ async def test_recommendation_prefers_user_history_over_guild_top(music_cog, mak
     for i in range(20):
         database.log_song_play(guild_id, 555, {"url": f"https://www.youtube.com/watch?v=filler{i}", "title": f"Filler {i}", "duration": 60})
 
-    rec = await music_cog.get_recommendation(Song(url="https://www.youtube.com/watch?v=current", title="Current Song", requester=interaction.user), interaction.user)
+    rec = await music_cog.get_recommendation(Song(url="https://www.youtube.com/watch?v=current", title="Current Song", requester=interaction.user), guild_id, interaction.user.id)
     assert rec.rec_source == "user_history"
     assert rec.url == user_song_url
 
@@ -50,7 +50,7 @@ async def test_recommendation_falls_back_to_guild_top(music_cog, make_interactio
         )
 
     rec = await music_cog.get_recommendation(
-        Song(url="https://www.youtube.com/watch?v=aaa", title="Current Song", requester=interaction.user), interaction.user
+        Song(url="https://www.youtube.com/watch?v=aaa", title="Current Song", requester=interaction.user), guild_id, interaction.user.id
     )
     assert rec.rec_source == "guild_top"
     assert rec.url == popular_url
@@ -80,7 +80,7 @@ async def test_recommendation_excludes_song_already_in_queue(music_cog, make_int
     music_cog.get_queue(guild_id).append(Song(url=only_candidate_url, title="Only Candidate", requester=interaction.user))
 
     with pytest.raises(Exception, match="YouTube API 未初始化"):
-        await music_cog.get_recommendation(Song(url="https://www.youtube.com/watch?v=current", title="Current Song", requester=interaction.user), interaction.user)
+        await music_cog.get_recommendation(Song(url="https://www.youtube.com/watch?v=current", title="Current Song", requester=interaction.user), guild_id, interaction.user.id)
 
 
 async def test_recommendation_falls_back_to_youtube_api(music_cog, make_interaction, temp_db, monkeypatch):
@@ -102,12 +102,28 @@ async def test_recommendation_falls_back_to_youtube_api(music_cog, make_interact
         def search(self):
             return FakeSearch()
 
-    monkeypatch.setattr(music_module, "youtube", FakeYoutubeClient())
+    monkeypatch.setattr(recommendation, "youtube", FakeYoutubeClient())
 
     rec = await music_cog.get_recommendation(
         Song(url="https://www.youtube.com/watch?v=current", title="Current Song", requester=interaction.user),
-        interaction.user,
+        interaction.guild.id,
+        interaction.user.id,
     )
     assert rec.rec_source == "youtube_api"
     assert rec.url == "https://www.youtube.com/watch?v=yt_api_pick"
     assert rec.title == "From YouTube API"
+
+
+async def test_recommendation_does_not_repeat_non_youtube_song(music_cog, make_interaction):
+    """非 YouTube 網址沒有 video id，也必須能被排除。"""
+    interaction = make_interaction()
+    guild_id = interaction.guild.id
+    url = "https://soundcloud.com/a/b"
+    for _ in range(2):
+        database.log_song_play(guild_id, interaction.user.id, {"url": url, "title": "Old Title", "duration": 1})
+    for i in range(20):
+        database.log_song_play(guild_id, 555, {"url": f"https://x/{i}", "title": f"Filler {i}", "duration": 1})
+    current = Song(url=url, title="New Title", requester=interaction.user)
+    music_cog.set_current_song(guild_id, current)
+    with pytest.raises(recommendation.RecommendationError):
+        await music_cog.get_recommendation(current, guild_id, interaction.user.id)

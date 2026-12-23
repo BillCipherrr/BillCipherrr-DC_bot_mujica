@@ -1,5 +1,7 @@
 import asyncio
 
+from conftest import wait_until
+
 from mujica.context import PlayContext
 from mujica.song import Song
 from views.player_view import PlayerView
@@ -28,7 +30,7 @@ async def test_pause_resume_position_tracking(music_cog, make_interaction, patch
     pos_still = music_cog.get_current_position(guild_id)
     assert pos_still == pos_after_pause  # 暫停時位置應該凍結不動
 
-    await view.pause_resume_button.callback(interaction)
+    await view.pause_resume_button.callback(interaction.again())
     assert vc.is_playing()
 
 
@@ -47,12 +49,10 @@ async def test_skip_button_stops_voice_client_when_playing(music_cog, make_inter
     view = music_cog.get_player_view(guild_id)
     await view.skip_button.callback(interaction)
 
+    assert interaction.replies, "skip 應該要回應使用者"
+    # 佇列沒有下一首，after 回呼跑完後應該走到「播放結束」
+    await wait_until(lambda: music_cog.get_current_song(guild_id) is None)
     assert vc.is_playing() is False
-    assert interaction.response.sent, "skip 應該要透過 response.send_message 回應"
-    # vc.stop() 會同步觸發 after_playing()，它又會透過 run_coroutine_threadsafe
-    # 排程 _handle_after_playing()；這裡等一下讓它跑完，避免變成漏到下一個
-    # 測試的 pending task。
-    await asyncio.sleep(0.05)
 
 
 async def test_skip_button_noop_when_nothing_playing(music_cog, make_interaction, monkeypatch):
@@ -79,7 +79,7 @@ async def test_skip_button_noop_when_nothing_playing(music_cog, make_interaction
 
     assert stop_calls == []  # skip 應該完全不呼叫 vc.stop()，因為沒有東西在播放/暫停
     assert vc.play_calls == 0
-    assert interaction.response.sent
+    assert interaction.replies
 
 
 async def test_paused_position_zero_is_honored_not_treated_as_missing(

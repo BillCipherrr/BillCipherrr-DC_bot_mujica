@@ -1,8 +1,7 @@
-import asyncio
 import dataclasses
 
 import pytest
-from conftest import FakeMember
+from conftest import FakeMember, wait_until
 
 import database
 from mujica.context import PlayContext
@@ -76,7 +75,7 @@ async def test_recommendation_follows_ctx_user_not_current_song_requester(
     patch_ytdlp(result={"title": "B Song", "url": "https://stream.example/b"})
 
     await music_cog.play_next(ctx)
-    await asyncio.sleep(0.1)  # RECOMMEND 分支用 create_task 排程下一輪，要等真實時間
+    await wait_until(lambda: interaction.guild.voice_client.play_calls == 1)
 
     played = music_cog.get_current_song(guild_id)
     assert played is not None

@@ -75,6 +75,12 @@ async def test_retry_after_failure_stops_at_max_consecutive_failures(
     music_cog, make_interaction, monkeypatch
 ):
     monkeypatch.setattr(music_module, "MAX_CONSECUTIVE_PLAY_FAILURES", 3)
+    alerts = []
+
+    async def capture(message):
+        alerts.append(message)
+
+    monkeypatch.setattr(music_module, "send_alert", capture)
 
     interaction = make_interaction()
     ctx = PlayContext.from_interaction(interaction)
@@ -87,6 +93,7 @@ async def test_retry_after_failure_stops_at_max_consecutive_failures(
     assert music_cog.get_state(guild_id).consecutive_play_failures == 0
     assert music_cog.get_current_song(guild_id) is None
     assert any("已停止自動播放" in (msg.content or "") for msg in interaction.channel.sent_messages)
+    assert "yt-dlp" in alerts[0]
 
 
 async def test_retry_after_failure_reschedules_below_cap(music_cog, make_interaction, monkeypatch):

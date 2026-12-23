@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import os
-import random
+import sqlite3
 import time
 from collections import deque
 
@@ -10,38 +10,20 @@ import yt_dlp
 from discord import app_commands
 from discord.ext import commands, tasks
 
-# 從環境變數讀取 API 金鑰
-from googleapiclient.discovery import build
-
 import database
 from mujica.context import PlayContext
+from mujica.recommendation import recommend
+from mujica.session import PlaybackSession, SavedUser
 from mujica.song import Song
 from mujica.state import GuildState
-from mujica.urls import (
-    extract_video_id,
-    normalize_title_for_dedup,
-    normalize_youtube_url,
-)
+from mujica.urls import extract_video_id, normalize_youtube_url, truncate
 from mujica.ytdlp import YDL_OPTS_INFO_EXTRACT, YDL_OPTS_STREAM, build_ffmpeg_options
+from services.alerts import send_alert
+from services.voice import connect_voice, ensure_can_control
 
 # 匯入其他的 View
 from views.player_view import LoopMode, PlayerView
 from views.settings_view import SettingsView
-
-logger = logging.getLogger(__name__)
-
-YOUTUBE_API_KEY = os.getenv("YOUTUBE_API_KEY")
-if not YOUTUBE_API_KEY:
-    print("警告：未找到 YOUTUBE_API_KEY 環境變數，推薦功能將無法使用。")
-    youtube = None
-else:
-    try:
-        youtube = build('youtube', 'v3', developerKey=YOUTUBE_API_KEY)
-    except Exception as e:
-        print(f"初始化 YouTube API 時發生錯誤: {e}")
-        logger.error("初始化 YouTube API 時發生錯誤", exc_info=e)
-        youtube = None
-
 
 # play_next 連續失敗時的重試節流設定，避免對來源（YouTube 等）連續轟炸。
 # 每次重試 get_recommendation 都會挑一首「不同」的歌（有 dedup），單一影片被
@@ -49,10 +31,9 @@ else:
 # 讓自動播放能撐過一連串倒楣的 403，而不用使用者手動重新觸發。
 MAX_CONSECUTIVE_PLAY_FAILURES = 8
 PLAY_FAILURE_RETRY_DELAY = 2  # 秒
-
-
-class RecommendationError(Exception):
-    """Raised when get_recommendation() cannot find a song to recommend."""
+IDLE_DISCONNECT_DELAY = 300  # 秒
+# 佇列快照超過這個時間就不再還原，避免隔天開機突然播起昨天的歌
+SESSION_MAX_AGE = 6 * 60 * 60  # 秒
 
 
 class MusicCog(commands.Cog):
@@ -61,6 +42,8 @@ class MusicCog(commands.Cog):
         self.states: dict[int, GuildState] = {}  # guild_id -> 該 guild 的所有播放狀態
         self.global_debug_default = os.getenv("MUSIC_DEBUG", "false").lower() in ("1", "true", "yes", "on")
         self.logger = logging.getLogger(__name__)
+        self._restored = False
+        self._unloading = False
 
     def is_debug_enabled(self, guild_id: int) -> bool:
         mode = self.get_state(guild_id).debug_mode
@@ -68,6 +51,7 @@ class MusicCog(commands.Cog):
 
     def set_debug_mode(self, guild_id: int, enabled: bool):
         self.get_state(guild_id).debug_mode = enabled
+        self._save_settings(guild_id)
 
     def debug_log(self, guild_id: int, message: str, *args):
         if self.is_debug_enabled(guild_id):
@@ -84,77 +68,8 @@ class MusicCog(commands.Cog):
         return self.get_state(guild_id).play_lock
 
     async def ensure_voice_connection(self, channel: discord.VoiceChannel) -> discord.VoiceClient:
-        """安全地連接到語音頻道，處理 stale client、4017、timeout 等情況。
-
-        回傳 VoiceClient，連線失敗時拋出 RuntimeError 並附帶使用者可讀訊息。
-        """
-        guild = channel.guild
-        lock = self._get_voice_lock(guild.id)
-
-        async with lock:
-            vc = guild.voice_client
-
-            # 1) 已連上同一頻道 → 直接重用
-            if vc and vc.is_connected() and vc.channel and vc.channel.id == channel.id:
-                return vc
-
-            # 2) 已連上不同頻道 → 移動
-            if vc and vc.is_connected() and vc.channel and vc.channel.id != channel.id:
-                try:
-                    await vc.move_to(channel)
-                    return vc
-                except Exception as e:
-                    self.logger.debug("Ignoring cleanup error: %s", e, exc_info=e)  # 移動失敗就走下面的清理流程
-
-            # 3) 存在但狀態異常（半殘留） → 強制斷開再重連
-            if vc:
-                try:
-                    await vc.disconnect(force=True)
-                except Exception as e:
-                    self.logger.debug("Ignoring cleanup error: %s", e, exc_info=e)
-                await asyncio.sleep(0.5)
-
-            # 4) 嘗試連線（最多 2 次）
-            last_error = None
-            for attempt in range(2):
-                try:
-                    vc = await channel.connect(timeout=30.0, reconnect=True)
-                    return vc
-                except asyncio.TimeoutError:
-                    last_error = "語音連線逾時，請稍後再試。"
-                    self.logger.warning("Voice connect timeout (attempt %d) for guild %s", attempt + 1, guild.id)
-                except discord.errors.ConnectionClosed as e:
-                    code = getattr(e, 'code', None)
-                    if code == 4017:
-                        raise RuntimeError(
-                            "⚠️ 語音連線失敗 (close code 4017)：Discord 要求端對端加密 (DAVE) 語音協定，"
-                            "但目前使用的 discord.py 版本尚未支援。\n"
-                            "請嘗試：\n"
-                            "1. 升級 discord.py 至最新版本：`pip install -U discord.py[voice]`\n"
-                            "2. 若仍無法解決，可改用支援 DAVE 協定的分支（如 py-cord）。\n"
-                            "3. 或者在 Discord 伺服器設定中，暫時關閉語音頻道的端對端加密要求。"
-                        )
-                    last_error = f"語音連線被關閉 (code {code})，請稍後再試。"
-                    self.logger.warning("Voice connect closed with code %s (attempt %d)", code, attempt + 1)
-                except discord.ClientException as e:
-                    last_error = f"語音連線錯誤：{e}"
-                    self.logger.warning("Voice ClientException (attempt %d): %s", attempt + 1, e)
-                except Exception as e:
-                    last_error = f"語音連線發生未預期錯誤：{e}"
-                    self.logger.error("Unexpected voice connect error (attempt %d)", attempt + 1, exc_info=e)
-
-                # 連線失敗後清理可能殘留的 voice client
-                stale_vc = guild.voice_client
-                if stale_vc:
-                    try:
-                        await stale_vc.disconnect(force=True)
-                    except Exception as e:
-                        self.logger.debug("Ignoring cleanup error: %s", e, exc_info=e)
-
-                if attempt < 1:
-                    await asyncio.sleep(1.5)
-
-            raise RuntimeError(f"❌ 無法加入語音頻道：{last_error}")
+        """安全地連接到語音頻道；失敗時拋出附帶使用者可讀訊息的 RuntimeError。"""
+        return await connect_voice(channel, self._get_voice_lock(channel.guild.id))
 
     # --- 輔助函式 ---
     def get_state(self, guild_id: int) -> GuildState:
@@ -162,6 +77,10 @@ class MusicCog(commands.Cog):
         state = self.states.get(guild_id)
         if state is None:
             state = self.states[guild_id] = GuildState()
+            settings = database.get_guild_settings(guild_id)
+            if settings:
+                state.playlist_enabled = bool(settings['playlist_enabled'])
+                state.debug_mode = None if settings['debug_mode'] is None else bool(settings['debug_mode'])
         return state
 
     def get_queue(self, guild_id: int) -> deque: return self.get_state(guild_id).queue
@@ -175,19 +94,91 @@ class MusicCog(commands.Cog):
     def set_player_view(self, guild_id: int, view): self.get_state(guild_id).player_view = view
     def get_volume(self, guild_id: int) -> float: return self.get_state(guild_id).volume
     def is_playlist_enabled(self, guild_id: int) -> bool: return self.get_state(guild_id).playlist_enabled
-    def set_playlist_enabled(self, guild_id: int, enabled: bool): self.get_state(guild_id).playlist_enabled = enabled
+    def set_playlist_enabled(self, guild_id: int, enabled: bool):
+        self.get_state(guild_id).playlist_enabled = enabled
+        self._save_settings(guild_id)
+
+    def _save_settings(self, guild_id: int):
+        state = self.get_state(guild_id)
+        database.save_guild_settings(guild_id, state.playlist_enabled, state.debug_mode)
+
+    # --- 重啟後接續播放 ---
+    def save_session(self, guild_id: int):
+        """儲存目前歌曲與佇列；沒有東西在播放時刪除快照。
+
+        存檔失敗只會影響重啟後的還原，不能中斷正在進行的播放。
+        """
+        if self._unloading:
+            return  # 關閉過程會中斷播放，不能因此清掉要留給下次啟動的快照
+        state = self.get_state(guild_id)
+        ctx = state.last_ctx
+        voice_client = ctx.guild.voice_client if ctx else None
+        try:
+            if state.current_song is None:
+                database.delete_playback_session(guild_id)
+            elif voice_client and voice_client.channel:
+                database.save_playback_session(guild_id, PlaybackSession.capture(
+                    voice_channel_id=voice_client.channel.id,
+                    text_channel_id=ctx.channel.id,
+                    user_id=ctx.user.id,
+                    loop_mode=state.loop_mode,
+                    songs=[state.current_song, *state.queue],
+                ).to_json())
+        except sqlite3.Error as e:
+            self.logger.error("儲存播放佇列失敗 (guild %s)", guild_id, exc_info=e)
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if self._restored:
+            return  # on_ready 在重新連線時也會觸發，只在啟動後還原一次
+        self._restored = True
+        for row in database.load_playback_sessions():
+            try:
+                await self._restore_session(row['guild_id'], row['data'], row['saved_at'])
+            except Exception as e:
+                self.logger.error("還原播放佇列失敗 (guild %s)", row['guild_id'], exc_info=e)
+                database.delete_playback_session(row['guild_id'])
+
+    async def _restore_session(self, guild_id: int, data: str, saved_at: int):
+        guild = self.bot.get_guild(guild_id)
+        state = self.get_state(guild_id)
+        if guild is None or state.current_song or state.queue:
+            return  # 伺服器暫時無法使用，或使用者已經自己重新點歌
+        session = PlaybackSession.from_json(data)
+        voice_channel = guild.get_channel(session.voice_channel_id)
+        text_channel = guild.get_channel_or_thread(session.text_channel_id)
+        listeners = set(voice_channel.voice_states) - {self.bot.user.id} if voice_channel else set()
+        if time.time() - saved_at > SESSION_MAX_AGE or not text_channel or not listeners:
+            database.delete_playback_session(guild_id)
+            return
+
+        state.queue.extend(session.restore_songs(guild.get_member))
+        state.loop_mode = LoopMode[session.loop_mode]
+        await self.ensure_voice_connection(voice_channel)
+        await text_channel.send("🔄 機器人剛重新啟動，接續播放先前的佇列。")
+        user = guild.get_member(session.user_id) or SavedUser(session.user_id)
+        await self.play_next(PlayContext(guild=guild, channel=text_channel, user=user))
+
+    async def cog_unload(self):
+        self._unloading = True
+        for guild_id, state in self.states.items():
+            state.play_run += 1  # 讓關閉時觸發的 after 回呼與重試全部失效
+            self.cancel_disconnect_timer(guild_id)
+            self.stop_progress_task(guild_id)
 
     def cancel_disconnect_timer(self, guild_id: int):
         state = self.get_state(guild_id)
         if state.disconnect_timer is not None:
-            state.disconnect_timer.cancel()
+            # 計時器自己觸發離開時不能取消自己，否則會在真正斷線之前就中止
+            if state.disconnect_timer is not asyncio.current_task():
+                state.disconnect_timer.cancel()
             state.disconnect_timer = None
 
     async def start_disconnect_timer(self, ctx: PlayContext):
         guild_id = ctx.guild.id
         self.cancel_disconnect_timer(guild_id)
         async def disconnect_after_delay():
-            await asyncio.sleep(300)
+            await asyncio.sleep(IDLE_DISCONNECT_DELAY)
             voice_client = self.bot.get_guild(guild_id).voice_client
             if voice_client and not (voice_client.is_playing() or voice_client.is_paused()):
                 await ctx.channel.send("閒置超過 5 分鐘，自動離開頻道。")
@@ -197,6 +188,12 @@ class MusicCog(commands.Cog):
     def toggle_loop_mode(self, guild_id: int, mode: LoopMode):
         current_mode = self.get_loop_mode(guild_id)
         self.set_loop_mode(guild_id, LoopMode.NONE if current_mode == mode else mode)
+        self.save_session(guild_id)
+
+    def mark_skip(self, guild_id: int):
+        """使用者要跳過目前這首；呼叫端接著要 voice_client.stop()。"""
+        state = self.get_state(guild_id)
+        state.skip_current = state.current_song is not None
 
     def get_current_position(self, guild_id: int) -> float:
         vc = self.bot.get_guild(guild_id).voice_client
@@ -237,8 +234,9 @@ class MusicCog(commands.Cog):
         current = self.get_current_song(guild_id)
         if not current: return
         try:
-            rec = await self.get_recommendation(current, interaction.user)
+            rec = await self.get_recommendation(current, guild_id, interaction.user.id)
             queue.append(rec)
+            self.save_session(guild_id)
             view = self.get_player_view(guild_id)
             if view: await view.update_player(self.get_current_position(guild_id))
         except Exception as e:
@@ -259,6 +257,9 @@ class MusicCog(commands.Cog):
 
     async def _play_next_locked(self, ctx: PlayContext):
         guild_id = ctx.guild.id
+        state = self.get_state(guild_id)
+        run = state.play_run
+        state.last_ctx = ctx
         self.stop_progress_task(guild_id)
         voice_client = ctx.guild.voice_client
         self.debug_log(guild_id, "play_next called: queue=%d loop_mode=%s has_current=%s", len(self.get_queue(guild_id)), self.get_loop_mode(guild_id).name, bool(self.get_current_song(guild_id)))
@@ -286,15 +287,18 @@ class MusicCog(commands.Cog):
         loop_mode = self.get_loop_mode(guild_id)
         current_song = self.get_current_song(guild_id)
 
+        skipped, state.skip_current = state.skip_current, False
         if current_song:
-            if loop_mode == LoopMode.SONG: queue.appendleft(current_song)
+            if loop_mode == LoopMode.SONG and not skipped: queue.appendleft(current_song)
             elif loop_mode == LoopMode.QUEUE: queue.append(current_song)
 
         if not queue:
             if loop_mode == LoopMode.RECOMMEND and current_song:
                 await ctx.channel.send("🎶 佇列已空，正在為您推薦下一首歌...")
                 try:
-                    recommended_song_info = await self.get_recommendation(current_song, ctx.user)
+                    recommended_song_info = await self.get_recommendation(current_song, guild_id, ctx.user.id)
+                    if state.play_run != run:
+                        return  # 挑選期間使用者已停止播放
                     queue.append(recommended_song_info)
                     asyncio.create_task(self.play_next(ctx))
                 except Exception as e:
@@ -302,6 +306,7 @@ class MusicCog(commands.Cog):
                     await ctx.channel.send(f"推薦歌曲時發生錯誤: {e}")
                 return
             self.set_current_song(guild_id, None)
+            self.save_session(guild_id)
             player_message = self.get_player_message(guild_id)
             if player_message: await player_message.edit(content="播放佇列已結束。", embed=None, view=None)
             self.set_player_message(guild_id, None)
@@ -314,12 +319,16 @@ class MusicCog(commands.Cog):
         next_song = queue.popleft()
 
         self.set_current_song(guild_id, next_song)
+        self.save_session(guild_id)
 
         try:
             loop = asyncio.get_event_loop()
             # 使用 YDL_OPTS_STREAM 獲取單一歌曲的串流 URL
             with yt_dlp.YoutubeDL(YDL_OPTS_STREAM) as ydl:
                 song_data = await loop.run_in_executor(None, lambda: ydl.extract_info(next_song.url, download=False))
+
+            if state.play_run != run:
+                return  # 解析期間使用者已經按了停止
 
             # 更新歌曲詳細資訊
             next_song.apply_stream_info(song_data)
@@ -337,7 +346,7 @@ class MusicCog(commands.Cog):
                 else:
                     self.debug_log(guild_id, "after callback fired without error")
                 asyncio.run_coroutine_threadsafe(
-                    self._handle_after_playing(ctx, error), self.bot.loop
+                    self._handle_after_playing(ctx, error, run), self.bot.loop
                 )
 
             voice_client.play(volume_source, after=after_playing)
@@ -372,6 +381,8 @@ class MusicCog(commands.Cog):
             return
 
         except Exception as e:
+            if state.play_run != run:
+                return
             self.logger.error("play_next error for %s", next_song.title, exc_info=e)
             err_msg = str(e)
             if '403' in err_msg or 'Forbidden' in err_msg:
@@ -382,12 +393,14 @@ class MusicCog(commands.Cog):
             await ctx.channel.send(f"播放 **{next_song.title}** 時發生錯誤: {err_msg}")
             await self._retry_after_failure(ctx)
 
-    async def _handle_after_playing(self, ctx: PlayContext, error: Exception | None):
+    async def _handle_after_playing(self, ctx: PlayContext, error: Exception | None, run: int | None = None):
         """voice_client.play() 的 after 回呼實際處理邏輯（已跳到 event loop 執行）。
         與 _play_next_locked 的 except 區塊共用同一套節流重試機制
         (_retry_after_failure)，避免 403 等中途串流失敗繞過重試上限/延遲，
         無節制地立即再呼叫 play_next 造成風暴或（在來源被節流卡住時）長時間卡死。"""
         guild_id = ctx.guild.id
+        if run is not None and run != self.get_state(guild_id).play_run:
+            return  # 使用者已停止播放，這是舊的回呼
         if error:
             failed_song = self.get_current_song(guild_id)
             title = failed_song.title if failed_song else '未知歌曲'
@@ -407,109 +420,26 @@ class MusicCog(commands.Cog):
             state.consecutive_play_failures = 0
             await ctx.channel.send("⚠️ 連續多首歌曲播放失敗，已停止自動播放，請稍後再用 /play 或按鈕重新開始。")
             self.set_current_song(guild_id, None)
+            self.save_session(guild_id)
+            await send_alert(
+                f"伺服器 {ctx.guild.name} 連續 {MAX_CONSECUTIVE_PLAY_FAILURES} 首播放失敗，可能需要更新 yt-dlp。"
+            )
             return
+        run = state.play_run
         await asyncio.sleep(PLAY_FAILURE_RETRY_DELAY)
+        if state.play_run != run:
+            return  # 等待期間使用者已停止播放
         asyncio.create_task(self.play_next(ctx))
 
     # --- 推薦功能 ---
-    async def get_recommendation(self, song_info: Song, requester: discord.User) -> Song:
-        guild_id = requester.guild.id
-
-        # --- 建立去重集合（佇列中 + 目前播放 + 最近 20 首）---
-        played_ids = {
-            extract_video_id(s.url or '')
-            for s in self.get_queue(guild_id)
-        }
+    async def get_recommendation(self, song: Song, guild_id: int, user_id: int) -> Song:
+        """推薦下一首歌；挑選規則在 mujica/recommendation.py。"""
+        active = [s.url for s in self.get_queue(guild_id)]
         current = self.get_current_song(guild_id)
         if current:
-            played_ids.add(extract_video_id(current.url or ''))
-        recent_rows = database.get_recent_songs(guild_id, limit=20)
-        played_ids.update(extract_video_id(r['youtube_url']) for r in recent_rows if r)
-        played_titles = {normalize_title_for_dedup(r['title']) for r in recent_rows if r and r['title']}
-        played_ids.discard(None)
-
-        def is_duplicate(url, title):
-            vid = extract_video_id(url)
-            return vid in played_ids or normalize_title_for_dedup(title) in played_titles
-
-        # --- 階段 1：從用戶個人偏好挑選 ---
-        user_top = database.get_user_top_songs(requester.id, guild_id, limit=20)
-        user_candidates = [r for r in user_top if not is_duplicate(r['youtube_url'], r['title'])]
-        if user_candidates:
-            chosen = random.choice(user_candidates[:5])
-            return Song(
-                url=chosen['youtube_url'],
-                title=chosen['title'],
-                requester=self.bot.user,
-                rec_source='user_history',
-            )
-
-        # --- 階段 2：從伺服器熱門挑選 ---
-        guild_top = database.get_guild_top_songs(guild_id, limit=20)
-        guild_candidates = [r for r in guild_top if not is_duplicate(r['youtube_url'], r['title'])]
-        if guild_candidates:
-            chosen = random.choice(guild_candidates[:5])
-            return Song(
-                url=chosen['youtube_url'],
-                title=chosen['title'],
-                requester=self.bot.user,
-                rec_source='guild_top',
-            )
-
-        # --- 階段 3：fallback 到 YouTube API ---
-        if not youtube:
-            raise RecommendationError("歷史記錄不足且 YouTube API 未初始化，無法推薦歌曲。")
-
-        video_id = extract_video_id(song_info.url or '')
-        if not video_id:
-            raise RecommendationError("無法解析當前歌曲的 videoId。")
-
-        loop = asyncio.get_event_loop()
-
-        def run_search(params):
-            return youtube.search().list(**params).execute()
-
-        # relatedToVideoId 自 2023/8 已廢棄，直接改用歌曲標題做關鍵字搜尋
-        fallback_query = song_info.title or song_info.uploader or ''
-        params_search = {
-            'part': 'snippet',
-            'type': 'video',
-            'q': fallback_query,
-            'maxResults': 10,
-            'videoCategoryId': '10',
-            'order': 'relevance',
-            'safeSearch': 'none'
-        }
-        search_response = await loop.run_in_executor(None, lambda: run_search(params_search))
-
-        def to_video_id(item):
-            return item['id']['videoId']
-
-        yt_candidates = []
-        yt_candidates_relaxed = []  # 只排 video_id，不排標題
-        for item in search_response.get('items', []):
-            vid = to_video_id(item)
-            title_norm = normalize_title_for_dedup(item['snippet']['title'])
-            if vid in played_ids:
-                continue
-            yt_candidates_relaxed.append(item)
-            if title_norm in played_titles:
-                continue
-            yt_candidates.append(item)
-
-        # 嚴格去重有候選就用，否則放寬為只排 video_id
-        chosen_list = yt_candidates if yt_candidates else yt_candidates_relaxed
-        if not chosen_list:
-            raise RecommendationError("找不到可推薦的歌曲。")
-
-        chosen = chosen_list[0]
-        vid = to_video_id(chosen)
-        return Song(
-            url=f"https://www.youtube.com/watch?v={vid}",
-            title=chosen['snippet']['title'],
-            requester=self.bot.user,
-            rec_source='youtube_api',
-        )
+            active.append(current.url)
+        pick = await recommend(song, guild_id, user_id, active)
+        return Song(url=pick.url, title=pick.title, requester=self.bot.user, rec_source=pick.source)
 
     # --- /play 指令 (已修正) ---
     @app_commands.command(name="play", description="播放歌曲或播放列表")
@@ -539,23 +469,23 @@ class MusicCog(commands.Cog):
                 if not self.is_playlist_enabled(interaction.guild.id):
                     return await interaction.followup.send("❌ 此伺服器目前不允許播放列表。請聯絡管理員使用 `/settings` 來啟用。", ephemeral=True)
                 
-                entries = info['entries']
-                await interaction.followup.send(f"✅ 已將播放列表 **{info['title']}** ({len(entries)} 首歌) 加入佇列。", ephemeral=True)
-                for entry in entries:
-                    if not entry: continue
-                    entry_url = entry.get('webpage_url') or entry.get('url')
-                    if entry_url and not entry_url.startswith('http'):
+                songs = []
+                for entry in info['entries']:
+                    entry_url = entry and (entry.get('webpage_url') or entry.get('url'))
+                    if not entry_url: continue
+                    if not entry_url.startswith('http'):
                         entry_url = f"https://www.youtube.com/watch?v={entry_url}"
-                    entry_url = normalize_youtube_url(entry_url) if entry_url else None
-                    queue.append(Song(
-                        url=entry_url,
-                        title=entry.get('title', '未知歌曲'),
+                    songs.append(Song(
+                        url=normalize_youtube_url(entry_url),
+                        title=entry.get('title') or '未知歌曲',
                         requester=interaction.user,
                     ))
+                queue.extend(songs)
+                await interaction.followup.send(f"✅ 已將播放列表 **{info.get('title') or '未命名'}** ({len(songs)} 首歌) 加入佇列。", ephemeral=True)
             else:
                 song = Song(
                     url=info.get('webpage_url', normalize_youtube_url(url)),
-                    title=info.get('title', '未知歌曲'),
+                    title=info.get('title') or '未知歌曲',
                     requester=interaction.user,
                 )
                 queue.append(song)
@@ -565,6 +495,7 @@ class MusicCog(commands.Cog):
                 self.cancel_disconnect_timer(interaction.guild.id)
                 await self.play_next(PlayContext.from_interaction(interaction))
             else:
+                self.save_session(interaction.guild.id)
                 view = self.get_player_view(interaction.guild.id)
                 if view: await view.update_player(self.get_current_position(interaction.guild.id))
 
@@ -584,12 +515,12 @@ class MusicCog(commands.Cog):
             link = f"https://youtu.be/{vid}" if vid else song.url
             requester = song.requester
             requester_str = requester.mention if isinstance(requester, (discord.Member, discord.User)) else str(requester)
-            lines.append(f"`{i}.` [{song.title}]({link}) — {requester_str}")
+            lines.append(f"`{i}.` [{truncate(song.title, 80)}]({link}) — {requester_str}")
         if len(songs) > 20:
             lines.append(f"*...還有 {len(songs) - 20} 首未顯示*")
         embed = discord.Embed(
             title=f"🎵 本次播放摘要（共 {len(songs)} 首）",
-            description="\n".join(lines),
+            description=truncate("\n".join(lines), 4096),
             color=discord.Color.blurple(),
         )
         embed.set_footer(text="點擊歌曲名稱或複製連結即可再次播放")
@@ -598,6 +529,7 @@ class MusicCog(commands.Cog):
     # --- 其他指令 ---
     async def stop_and_leave(self, ctx: PlayContext):
         guild_id = ctx.guild.id
+        self.get_state(guild_id).play_run += 1
         self.cancel_disconnect_timer(guild_id)
         self.stop_progress_task(guild_id)
         voice_client = ctx.guild.voice_client
@@ -606,6 +538,7 @@ class MusicCog(commands.Cog):
             self.get_queue(guild_id).clear()
             self.set_current_song(guild_id, None)
             self.set_loop_mode(guild_id, LoopMode.NONE)
+            self.save_session(guild_id)
             try:
                 if voice_client.is_playing() or voice_client.is_paused():
                     voice_client.stop()
@@ -640,8 +573,11 @@ class MusicCog(commands.Cog):
 
     @app_commands.command(name="leave", description="讓機器人離開語音頻道並清空佇列")
     async def leave(self, interaction: discord.Interaction):
+        if not await ensure_can_control(interaction):
+            return
+        await interaction.response.defer(ephemeral=True)
         await self.stop_and_leave(PlayContext.from_interaction(interaction))
-        await interaction.response.send_message("👋 已離開頻道並清空佇列。", ephemeral=True)
+        await interaction.followup.send("👋 已離開頻道並清空佇列。", ephemeral=True)
 
     @app_commands.command(name="sites", description="查看本機器人支援的影音平台")
     async def sites(self, interaction: discord.Interaction):

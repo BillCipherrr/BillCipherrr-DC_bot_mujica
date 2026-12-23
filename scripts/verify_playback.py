@@ -97,9 +97,9 @@ class StepResult:
         self.detail = ""
 
 
-def current_title(music_cog, guild_id):
+def current_url(music_cog, guild_id):
     song = music_cog.get_current_song(guild_id)
-    return song.title if song else None
+    return song.url if song else None
 
 
 async def wait_until(predicate, timeout=STEP_TIMEOUT, interval=0.5):
@@ -174,9 +174,11 @@ async def run_scenario(music_cog, interaction, fixtures, results):
             music_cog.get_queue(guild_id).append(
                 Song(url=fixtures[1], title="fixture-2", requester=interaction.user)
             )
-            vc.stop()
+            await music_cog.get_player_view(guild_id).skip_button.callback(interaction)
+            # 用網址判斷：標題在解析後會被換成影片真正的標題。同時要求真的開始播放，
+            # 否則只是「切換了目前歌曲」但解析失敗也會被當成通過。
             ok = await wait_until(
-                lambda: current_title(music_cog, guild_id) == "fixture-2"
+                lambda: current_url(music_cog, guild_id) == fixtures[1] and vc.is_playing()
             )
             if not ok:
                 raise AssertionError("skip 後 play_next 在時限內沒有切到下一首")
@@ -195,11 +197,11 @@ async def run_scenario(music_cog, interaction, fixtures, results):
         step.detail = "略過：Play 失敗"
     else:
         try:
-            before_title = current_title(music_cog, guild_id)
+            before = current_url(music_cog, guild_id)
             music_cog.set_loop_mode(guild_id, LoopMode.RECOMMEND)
             vc.stop()  # 佇列是空的 -> 應該會流進 get_recommendation()
             ok = await wait_until(
-                lambda: current_title(music_cog, guild_id) != before_title,
+                lambda: current_url(music_cog, guild_id) not in (None, before) and vc.is_playing(),
                 timeout=30,
             )
             if not ok:

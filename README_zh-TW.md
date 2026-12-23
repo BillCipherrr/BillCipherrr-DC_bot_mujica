@@ -79,6 +79,9 @@ pip install -r requirements.txt
 ```env
 DISCORD_TOKEN=你的Discord機器人Token
 YOUTUBE_API_KEY=你的YouTube_API金鑰
+# 以下為選填
+ALERT_WEBHOOK_URL=接收異常通知的Discord_webhook網址
+BACKUP_DIR=資料庫備份資料夾（預設 ./backups，建議放在另一顆硬碟）
 ```
 
 6. **啟動機器人**
@@ -184,7 +187,7 @@ sudo systemctl reset-failed
 - **🔊 音量** - 調整播放音量
 
 ### 歷史記錄指令
-- `/history user [使用者]` - 查看使用者的聆聽記錄
+- `/history user [使用者]` - 查看使用者在此伺服器的聆聽記錄
 - `/history server` - 查看伺服器的聆聽記錄
 
 ### 管理員指令
@@ -257,6 +260,9 @@ BillCipherrr-DC_bot_mujica/
 - 語音支援需要 Opus 函式庫（自動載入）
 - SQLite 資料庫在首次執行時自動建立
 - 播放列表支援可依伺服器停用以提升效能
+- 播放器按鈕與 `/leave` 只有同一語音頻道的人，或有「管理伺服器」權限的人可以使用
+- 重新啟動後，若語音頻道仍有人且中斷未超過 6 小時，會自動接續播放
+- 資料庫每天自動備份，保留最近 7 份
 
 ## 🐛 疑難排解
 

@@ -1,5 +1,7 @@
 import sqlite3
 import time
+from contextlib import closing
+from pathlib import Path
 
 DB_PATH = './dc_bot.db'
 
@@ -36,6 +38,24 @@ def setup_database():
         )
     ''')
 
+    # 每個伺服器的設定
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS guild_settings (
+            guild_id INTEGER PRIMARY KEY,
+            playlist_enabled INTEGER NOT NULL DEFAULT 1,
+            debug_mode INTEGER
+        )
+    ''')
+
+    # 播放中的佇列快照，重啟後用來接續播放；停止播放就刪除
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS playback_sessions (
+            guild_id INTEGER PRIMARY KEY,
+            data TEXT NOT NULL,
+            saved_at INTEGER NOT NULL
+        )
+    ''')
+
     conn.commit()
     conn.close()
     print("資料庫已成功設定。")
@@ -67,19 +87,19 @@ def log_song_play(guild_id: int, user_id: int, song_info: dict):
     conn.commit()
     conn.close()
 
-def get_user_history(user_id: int, limit: int = 10) -> list:
-    """獲取指定使用者的播放歷史，並計算重複次數。"""
+def get_user_history(user_id: int, guild_id: int, limit: int = 10) -> list:
+    """獲取指定使用者在此伺服器的播放歷史，並計算重複次數。"""
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute('''
         SELECT s.title, s.youtube_url, MAX(h.played_at) as last_played, COUNT(h.song_id) as play_count
         FROM play_history h
         JOIN songs s ON h.song_id = s.song_id
-        WHERE h.user_id = ?
+        WHERE h.user_id = ? AND h.guild_id = ?
         GROUP BY h.song_id
         ORDER BY last_played DESC
         LIMIT ?
-    ''', (user_id, limit))
+    ''', (user_id, guild_id, limit))
     history = cursor.fetchall()
     conn.close()
     return history
@@ -154,7 +174,7 @@ def get_recent_songs(guild_id: int, limit: int = 20) -> list:
         FROM play_history h
         JOIN songs s ON h.song_id = s.song_id
         WHERE h.guild_id = ?
-        ORDER BY h.played_at DESC
+        ORDER BY h.played_at DESC, h.history_id DESC
         LIMIT ?
         ''',
         (guild_id, limit)
@@ -162,3 +182,63 @@ def get_recent_songs(guild_id: int, limit: int = 20) -> list:
     rows = cursor.fetchall()
     conn.close()
     return rows
+
+
+def _execute(sql: str, params: tuple = ()) -> list:
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(sql, params).fetchall()
+        conn.commit()
+        return rows
+    finally:
+        conn.close()
+
+
+def get_guild_settings(guild_id: int) -> sqlite3.Row | None:
+    """取得伺服器設定；從未改過設定時回傳 None。"""
+    rows = _execute("SELECT playlist_enabled, debug_mode FROM guild_settings WHERE guild_id = ?", (guild_id,))
+    return rows[0] if rows else None
+
+
+def save_guild_settings(guild_id: int, playlist_enabled: bool, debug_mode: bool | None):
+    _execute(
+        "INSERT OR REPLACE INTO guild_settings (guild_id, playlist_enabled, debug_mode) VALUES (?, ?, ?)",
+        (guild_id, playlist_enabled, debug_mode),
+    )
+
+
+def save_playback_session(guild_id: int, data: str):
+    _execute(
+        "INSERT OR REPLACE INTO playback_sessions (guild_id, data, saved_at) VALUES (?, ?, ?)",
+        (guild_id, data, int(time.time())),
+    )
+
+
+def load_playback_sessions() -> list:
+    return _execute("SELECT guild_id, data, saved_at FROM playback_sessions")
+
+
+def delete_playback_session(guild_id: int):
+    _execute("DELETE FROM playback_sessions WHERE guild_id = ?", (guild_id,))
+
+
+def backup_database(backup_dir: str, keep: int = 7) -> Path:
+    """備份資料庫並只保留最新的 `keep` 份；同一天重複執行會覆蓋當天的備份。
+
+    使用 SQLite 的 backup API，機器人寫入中也能取得完整一致的副本。先寫到暫存檔、
+    檢查無誤才改名，中途失敗不會破壞既有的備份。
+    """
+    folder = Path(backup_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"dc_bot-{time.strftime('%Y%m%d')}.db"
+    partial = target.with_suffix('.partial')
+    partial.unlink(missing_ok=True)
+    with closing(sqlite3.connect(DB_PATH)) as source, closing(sqlite3.connect(partial)) as copy:
+        source.backup(copy)
+        result = copy.execute("PRAGMA integrity_check").fetchone()[0]
+    if result != 'ok':
+        raise sqlite3.DatabaseError(f"備份完整性檢查失敗：{result}")
+    partial.replace(target)
+    for old in sorted(folder.glob('dc_bot-*.db'))[:-keep]:
+        old.unlink()
+    return target

@@ -32,9 +32,10 @@ class Song:
     def apply_stream_info(self, info: dict) -> None:
         """用 yt-dlp extract_info 的結果更新串流網址與詳細資訊。"""
         self.stream_url = info['url']
-        self.title = info.get('title', self.title)  # 更新標題以防萬一
-        self.duration = info.get('duration', 0)
+        # 許多來源會明確回傳 None，所以用 or 而不是 get() 的預設值
+        self.title = info.get('title') or self.title
+        self.duration = info.get('duration') or 0
         self.thumbnail = info.get('thumbnail')
-        self.uploader = info.get('uploader', '未知作者')
-        self.view_count = info.get('view_count', 0)
-        self.http_headers = info.get('http_headers', {})
+        self.uploader = info.get('uploader') or '未知作者'
+        self.view_count = info.get('view_count') or 0
+        self.http_headers = info.get('http_headers') or {}

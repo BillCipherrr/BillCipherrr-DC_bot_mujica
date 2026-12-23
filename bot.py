@@ -5,6 +5,7 @@ import os
 import socket
 import struct
 import sys
+import time
 
 import aiohttp
 import discord
@@ -13,6 +14,7 @@ from discord.ext import commands
 from dotenv import load_dotenv
 
 import database
+from services.alerts import send_alert
 
 # 載入 .env 檔案中的環境變數
 load_dotenv()
@@ -59,14 +61,22 @@ else:
     print("Opus already loaded")
 
 # --- Bot 初始化 ---
-def create_bot() -> commands.Bot:
-    """建立並回傳新的 Bot 實例。"""
+# 斷線超過這個時間，恢復後才發通知；短暫斷線很常見，不需要打擾管理者
+LONG_OUTAGE = 5 * 60  # 秒
+
+
+def create_bot(offline_since: float | None = None) -> commands.Bot:
+    """建立並回傳新的 Bot 實例。
+
+    `offline_since` 是目前這次斷線開始的時間（time.monotonic()）；連上後若中斷過久會發通知。
+    """
     connector = aiohttp.TCPConnector(family=socket.AF_INET, ttl_dns_cache=300)
     bot = commands.Bot(command_prefix='/', intents=INTENTS, connector=connector)
 
     @bot.event
     async def on_ready():
         """當機器人準備好時執行的事件"""
+        bot.was_ready = True
         print(f'Logged in as {bot.user.name}')
         print(f'Bot ID: {bot.user.id}')
         print('------')
@@ -77,6 +87,12 @@ def create_bot() -> commands.Bot:
         except Exception as e:
             print(f"Failed to sync commands: {e}")
             logger.error("Failed to sync commands", exc_info=e)
+
+        nonlocal offline_since
+        if offline_since is not None:
+            outage, offline_since = time.monotonic() - offline_since, None
+            if outage >= LONG_OUTAGE:
+                await send_alert(f"與 Discord 的連線中斷了約 {outage / 60:.0f} 分鐘，現已恢復。")
 
     return bot
 
@@ -91,6 +107,7 @@ async def load_cogs(bot: commands.Bot):
             except Exception as e:
                 print(f'Failed to load cog {filename}: {e}')
                 logger.error("Failed to load cog %s", filename, exc_info=e)
+                await send_alert(f"功能模組 {filename} 載入失敗，相關指令無法使用：{type(e).__name__}")
 
 
 def _retry_delay(attempt: int) -> int:
@@ -98,11 +115,19 @@ def _retry_delay(attempt: int) -> int:
     return min(60, 2 ** min(attempt, 6))
 
 
+def _outage_start(bot: commands.Bot, offline_since: float | None) -> float:
+    """這次斷線從何時開始：曾經連上過就重新計時，否則沿用先前的時間。"""
+    if offline_since is None or getattr(bot, 'was_ready', False):
+        return time.monotonic()
+    return offline_since
+
+
 async def start_bot_with_retry():
     """以手動重試方式啟動 Bot，避免網路逾時時直接崩潰。"""
     attempt = 0
+    offline_since = None
     while True:
-        bot = create_bot()
+        bot = create_bot(offline_since)
         try:
             async with bot:
                 await load_cogs(bot)
@@ -110,6 +135,7 @@ async def start_bot_with_retry():
                 await bot.start(TOKEN, reconnect=False)
                 return
         except (client_exceptions.ClientError, asyncio.TimeoutError, discord.GatewayNotFound) as e:
+            offline_since = _outage_start(bot, offline_since)
             attempt += 1
             delay = _retry_delay(attempt)
             logger.warning("Discord Gateway 連線失敗（第 %s 次）：%s", attempt, e)
@@ -118,6 +144,7 @@ async def start_bot_with_retry():
         except RuntimeError as e:
             if "Session is closed" not in str(e):
                 raise
+            offline_since = _outage_start(bot, offline_since)
             attempt += 1
             delay = _retry_delay(attempt)
             logger.warning("Discord HTTP Session 已關閉（第 %s 次）：%s", attempt, e)
