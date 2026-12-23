@@ -190,7 +190,14 @@ sudo systemctl reset-failed
 - `/history user [使用者]` - 查看使用者在此伺服器的聆聽記錄
 - `/history server` - 查看伺服器的聆聽記錄
 
+### 問答遊戲指令
+用頻道的歷史對話出題，猜「這句話是誰說的」。需要至少 3 位成員在頻道裡說過話，機器人需要「讀取訊息歷史」權限。
+- `/quiz start [題數] [天數]` - 開一場遊戲（預設 10 題、最近 30 天的對話）
+- `/quiz stop` - 結束進行中的遊戲（開局的人或管理員）
+- `/quiz optout`、`/quiz optin` - 不要／恢復用自己的訊息出題
+
 ### 管理員指令
+- `/quiz setup <是否開放>` - 允許或禁止用目前頻道的對話出題，預設禁止（需要管理伺服器權限）
 - `/settings` - 開啟機器人設定面板（需要管理伺服器權限）
   - 切換播放列表支援開關
 - `/music_debug` - 切換音樂系統除錯日誌模式（需要管理伺服器權限）
@@ -204,9 +211,11 @@ BillCipherrr-DC_bot_mujica/
 ├── requirements.txt       # Python 依賴套件
 ├── cogs/
 │   ├── music.py          # 音樂播放邏輯
+│   ├── quiz.py           # 問答遊戲
 │   └── history.py        # 歷史記錄指令
 └── views/
     ├── player_view.py    # 互動式播放器介面
+    ├── quiz_view.py      # 問答遊戲大廳與作答按鈕
     └── settings_view.py  # 管理員設定面板
 ```
 
@@ -229,6 +238,7 @@ BillCipherrr-DC_bot_mujica/
 5. 複製機器人 Token 到 `.env` 檔案
 6. 邀請機器人時需要以下權限：
    - 發送訊息
+   - 讀取訊息歷史（問答遊戲使用）
    - 嵌入連結
    - 連接語音
    - 說話

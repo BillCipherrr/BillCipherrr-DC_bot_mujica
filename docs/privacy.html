@@ -156,7 +156,7 @@
   <p class="subtitle">本政策說明 Mujica Discord 機器人（「本服務」）會蒐集哪些資料、如何使用，以及您可以如何行使自己的權利。</p>
 
   <div class="meta-row">
-    <div><strong>生效日期</strong><span>2026 年 9 月 18 日</span></div>
+    <div><strong>生效日期</strong><span>2026 年 12 月 23 日</span></div>
     <div><strong>資料控制者</strong><span>本服務之個人開發者</span></div>
     <div><strong>聯絡方式</strong><span><a class="contact" href="mailto:wasd361571@gmail.com">wasd361571@gmail.com</a></span></div>
   </div>
@@ -187,6 +187,8 @@
           <tr><td>歌曲資訊</td><td>歌曲標題、來源網址、長度</td><td>使用者點播的內容</td></tr>
           <tr><td>播放紀錄</td><td>Discord 使用者 ID、伺服器 ID、播放時間</td><td>使用者使用播放指令時</td></tr>
           <tr><td>伺服器設定</td><td>伺服器 ID、播放列表與除錯開關</td><td>管理員變更設定時</td></tr>
+          <tr><td>問答遊戲設定</td><td>管理員開放出題的伺服器 ID 與頻道 ID</td><td>管理員使用 <code>/quiz setup</code> 時</td></tr>
+          <tr><td>問答遊戲退出名單</td><td>Discord 使用者 ID</td><td>使用者使用 <code>/quiz optout</code> 時（<code>/quiz optin</code> 會刪除）</td></tr>
         </tbody>
       </table>
     </div>
@@ -198,6 +200,7 @@
     <ul>
       <li>顯示您個人或伺服器的播放歷史與熱門歌曲統計。</li>
       <li>依您或伺服器的播放紀錄，產生歌曲推薦。</li>
+      <li>在管理員開放的頻道，用該頻道的對話產生問答遊戲題目（見第 3 節）。</li>
       <li>維持機器人的基本運作與除錯。</li>
     </ul>
     <div class="note"><strong>資料依伺服器隔離</strong>：所有查詢皆以伺服器 ID 限定範圍，不會在不同伺服器之間交叉使用或顯示。</div>
@@ -210,7 +213,13 @@
       <li>不錄製、不保存語音頻道中的任何語音。</li>
       <li>不蒐集您的真實姓名、電子郵件、電話、位置或付款資訊。</li>
     </ul>
-    <p class="soft">機器人僅會處理您明確使用的斜線指令與播放器按鈕所帶來的資訊。</p>
+    <p>機器人平時僅會處理您明確使用的斜線指令與按鈕所帶來的資訊。唯一的例外是問答遊戲：</p>
+    <ul>
+      <li>此功能預設關閉，只有管理員以 <code>/quiz setup</code> 開放的頻道才適用。</li>
+      <li>有人使用 <code>/quiz start</code> 開局時，機器人會讀取該頻道最近的歷史訊息（最多 2,000 則），從中挑選句子作為題目，並在同一個頻道顯示原句、發言者名稱與原始訊息連結。</li>
+      <li>讀取的訊息只暫存在記憶體，遊戲結束後即捨棄，不寫入資料庫，也不會傳送給 Discord 以外的第三方。</li>
+      <li>您可以隨時使用 <code>/quiz optout</code>，之後的遊戲就不會再用您的訊息出題。</li>
+    </ul>
   </section>
 
   <section id="s4">

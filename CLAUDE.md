@@ -73,6 +73,7 @@ Requires FFmpeg installed on the system and an Opus shared library available (bo
 - `mujica/song.py`: `Song` dataclass — a queued/current track. Fields are grouped into queued-time info (`url`, `title`, `requester`, `rec_source`), stream info filled by `apply_stream_info()` after yt-dlp resolves it, and playback-progress tracking (`start_time`, `resume_offset`, `paused_position`). Use attributes, not dict access.
 - `mujica/context.py`: `PlayContext` (frozen dataclass: `guild`, `channel`, `user`) — the minimal environment the play pipeline needs. `play_next`, `_handle_after_playing`, `_retry_after_failure`, `start_disconnect_timer`, `stop_and_leave` and `PlayerView` take a `PlayContext`, not a `discord.Interaction`; build one with `PlayContext.from_interaction(interaction)` at the slash-command/button boundary. `ctx.user` is who triggered this play run: recommendations (personal-history tier) and voice reconnects follow that user. Button callbacks still use their own fresh `interaction` for `response`/`followup`.
 - `mujica/ytdlp.py`: `YDL_OPTS_INFO_EXTRACT` / `YDL_OPTS_STREAM`, node runtime resolution, `build_ffmpeg_options(http_headers)`.
+- `mujica/quiz.py`: quiz rules — which messages are usable (`clean_text`, `usable_messages`), building questions, scoring and ranking.
 - `mujica/urls.py`: `normalize_youtube_url`, `extract_video_id`, `normalize_title_for_dedup`.
 
 ### `services/` (shared by cogs, may use discord.py)
@@ -90,6 +91,7 @@ Requires FFmpeg installed on the system and an Opus shared library available (bo
 - `views/settings_view.py` (`SettingsView`) is a minimal per-guild admin panel (currently just a playlist on/off toggle), also delegating state to `MusicCog`.
 - `cogs/history.py` (`HistoryCog`) is read-only: queries `database.py` for user/server play history and renders embeds. No shared state with `MusicCog`.
 - `cogs/tts.py` (`TTSCog`) is self-contained: calls the MiniMax `t2a_v2` REST API, writes the returned audio to a temp file, and plays it via `FFmpegPCMAudio` directly on the guild's voice client (does not go through the music queue). It refuses to play while music is playing, paused or loading, and hands over to the music queue when it finishes.
+- `cogs/quiz.py` (`QuizCog`) + `views/quiz_view.py`: the `/quiz` game. One `QuizGame` per guild in `QuizCog.games`, in memory only, driven by one `asyncio.Task` (`_run`). It reads channel history only when a game starts and only in channels an admin allowed (`quiz_channels`), and skips members in `quiz_optouts`. Never persist or log message content, and never send it to a third party without updating `docs/privacy.html` first.
 - `cogs/maintenance.py` (`MaintenanceCog`) backs up the database at startup and every 24 hours.
 
 ### Playback pipeline (`MusicCog`)
@@ -102,7 +104,7 @@ Requires FFmpeg installed on the system and an Opus shared library available (bo
 
 ### Database (`database.py`)
 - Plain `sqlite3` (no ORM), file at `./dc_bot.db` (gitignored), a fresh connection per call (`get_db_connection()`), `row_factory = sqlite3.Row`.
-- Tables: `guild_settings`, `playback_sessions` (see Persistence), `songs` (deduped by unique `youtube_url`) and `play_history` (one row per play, FK to `songs`, stores `guild_id`/`user_id`/`played_at` epoch seconds).
+- Tables: `guild_settings`, `playback_sessions` (see Persistence), `quiz_channels`, `quiz_optouts` (user-wide, not per guild), `songs` (deduped by unique `youtube_url`) and `play_history` (one row per play, FK to `songs`, stores `guild_id`/`user_id`/`played_at` epoch seconds).
 - All read functions (`get_user_history`, `get_server_history`, `get_user_top_songs`, `get_guild_top_songs`, `get_recent_songs`) join through `songs` and are guild- and/or user-scoped — `/history user` is limited to the current guild too, so preserve the `guild_id`/`user_id` filters when extending queries.
 
 ### Adding a new cog

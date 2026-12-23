@@ -56,6 +56,16 @@ def setup_database():
         )
     ''')
 
+    # 問答遊戲：管理員開放出題的頻道，以及不想被出題的使用者（不分伺服器）
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS quiz_channels (
+            guild_id INTEGER NOT NULL,
+            channel_id INTEGER NOT NULL,
+            PRIMARY KEY (guild_id, channel_id)
+        )
+    ''')
+    cursor.execute('CREATE TABLE IF NOT EXISTS quiz_optouts (user_id INTEGER PRIMARY KEY)')
+
     conn.commit()
     conn.close()
     print("資料庫已成功設定。")
@@ -220,6 +230,29 @@ def load_playback_sessions() -> list:
 
 def delete_playback_session(guild_id: int):
     _execute("DELETE FROM playback_sessions WHERE guild_id = ?", (guild_id,))
+
+
+def set_quiz_channel(guild_id: int, channel_id: int, enabled: bool):
+    """設定這個頻道的對話能不能用來出題；預設不行。"""
+    if enabled:
+        _execute("INSERT OR IGNORE INTO quiz_channels (guild_id, channel_id) VALUES (?, ?)", (guild_id, channel_id))
+    else:
+        _execute("DELETE FROM quiz_channels WHERE guild_id = ? AND channel_id = ?", (guild_id, channel_id))
+
+
+def is_quiz_channel(guild_id: int, channel_id: int) -> bool:
+    return bool(_execute("SELECT 1 FROM quiz_channels WHERE guild_id = ? AND channel_id = ?", (guild_id, channel_id)))
+
+
+def set_quiz_optout(user_id: int, opted_out: bool):
+    if opted_out:
+        _execute("INSERT OR IGNORE INTO quiz_optouts (user_id) VALUES (?)", (user_id,))
+    else:
+        _execute("DELETE FROM quiz_optouts WHERE user_id = ?", (user_id,))
+
+
+def get_quiz_optouts() -> set[int]:
+    return {row['user_id'] for row in _execute("SELECT user_id FROM quiz_optouts")}
 
 
 def backup_database(backup_dir: str, keep: int = 7) -> Path:
