@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import tempfile
@@ -6,6 +7,13 @@ import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
+
+from mujica.context import PlayContext
+from mujica.urls import truncate
+from services.voice import connect_voice
+
+MINIMAX_MODEL = "speech-2.8-turbo"
+BUSY_MESSAGE = "❌ 機器人目前正在播放其他內容，請稍後再試。"
 
 
 class TTSCog(commands.Cog):
@@ -38,20 +46,17 @@ class TTSCog(commands.Cog):
 
         await interaction.response.defer()
 
-        # Connect to voice channel
-        voice_channel = interaction.user.voice.channel
         guild = interaction.guild
-        voice_client = guild.voice_client
+        # 先檢查再移動頻道，否則會把正在播歌的機器人拉走
+        if self._is_busy(guild):
+            await interaction.followup.send(BUSY_MESSAGE, ephemeral=True)
+            return
 
-        if voice_client:
-            if voice_client.channel.id != voice_channel.id:
-                await voice_client.move_to(voice_channel)
-        else:
-            voice_client = await voice_channel.connect()
-
-        if voice_client.is_playing():
-             await interaction.followup.send("❌ 機器人目前正在播放其他內容，請稍後再試。", ephemeral=True)
-             return
+        try:
+            voice_client = await connect_voice(interaction.user.voice.channel, self._voice_lock(guild.id))
+        except RuntimeError as e:
+            await interaction.followup.send(str(e), ephemeral=True)
+            return
 
         # Prepare HTTP request to MiniMax
         url = "https://api.minimax.io/v1/t2a_v2"
@@ -60,9 +65,8 @@ class TTSCog(commands.Cog):
             'Content-Type': 'application/json'
         }
 
-        # We will use speech-2.8-turbo or speech-2.6-turbo
         payload = {
-            "model": "speech-2.-turbo",
+            "model": MINIMAX_MODEL,
             "text": text,
             "stream": False,
             "output_format": "hex",
@@ -84,7 +88,7 @@ class TTSCog(commands.Cog):
             async with aiohttp.ClientSession() as session, session.post(url, headers=headers, json=payload) as response:
                 if response.status != 200:
                     err_text = await response.text()
-                    await interaction.followup.send(f"❌ MiniMax API 錯誤: HTTP {response.status} - {err_text}")
+                    await interaction.followup.send(f"❌ MiniMax API 錯誤: HTTP {response.status} - {truncate(err_text, 500)}")
                     return
 
                 data = await response.json()
@@ -93,7 +97,7 @@ class TTSCog(commands.Cog):
                     await interaction.followup.send(f"❌ API 回傳錯誤: {data['base_resp']['status_msg']}")
                     return
 
-                if "data" not in data or "audio" not in data["data"]:
+                if not data.get("data") or "audio" not in data["data"]:
                     await interaction.followup.send("❌ API 回傳資料格式不符。")
                     return
 
@@ -104,26 +108,69 @@ class TTSCog(commands.Cog):
 
                 audio_bytes = bytes.fromhex(hex_audio)
 
-            # Write audio to a temporary file
+            # 等待 API 的這幾秒內，音樂可能已經開始播放；從這裡到 play() 之間不能有 await
+            if self._is_busy(guild):
+                await interaction.followup.send(BUSY_MESSAGE, ephemeral=True)
+                return
+
             fd, temp_path = tempfile.mkstemp(suffix=".mp3")
-            with os.fdopen(fd, 'wb') as f:
-                f.write(audio_bytes)
-
-            audio_source = discord.FFmpegPCMAudio(temp_path)
-
-            def after_playing(error):
-                try:
-                    os.remove(temp_path)
-                except Exception as e:
-                    print(f"刪除暫存檔 {temp_path} 時發生錯誤: {e}")
-                    self.logger.debug("刪除暫存檔 %s 時發生錯誤: %s", temp_path, e, exc_info=e)
-
-            voice_client.play(audio_source, after=after_playing)
+            try:
+                with os.fdopen(fd, 'wb') as f:
+                    f.write(audio_bytes)
+                ctx = PlayContext.from_interaction(interaction)
+                voice_client.play(
+                    discord.FFmpegPCMAudio(temp_path), after=lambda error: self._after_tts(ctx, temp_path, error)
+                )
+            except Exception:
+                self._remove_file(temp_path)
+                raise
             await interaction.followup.send(f"🗣️ **播放語音:** {text[:50]}{'...' if len(text) > 50 else ''}")
 
         except Exception as e:
             self.logger.error("tts command error", exc_info=e)
             await interaction.followup.send(f"❌ 發生未預期錯誤: {e}")
+
+    def _music(self):
+        return self.bot.get_cog("MusicCog")
+
+    def _voice_lock(self, guild_id: int) -> asyncio.Lock:
+        music = self._music()
+        return music.get_state(guild_id).voice_lock if music else asyncio.Lock()
+
+    def _is_busy(self, guild: discord.Guild) -> bool:
+        """正在播放、暫停中，或音樂正準備播下一首。
+
+        暫停中也算：discord.py 允許在暫停時 play()，但會直接丟掉原本的歌。
+        """
+        vc = guild.voice_client
+        if vc and (vc.is_playing() or vc.is_paused()):
+            return True
+        music = self._music()
+        return bool(music and music.get_state(guild.id).play_lock.locked())
+
+    def _remove_file(self, path: str):
+        try:
+            os.remove(path)
+        except OSError as e:
+            self.logger.warning("刪除暫存檔 %s 失敗: %s", path, e)
+
+    def _after_tts(self, ctx: PlayContext, temp_path: str, error: Exception | None):
+        """voice_client 的 after 回呼（在播放執行緒執行）。"""
+        self._remove_file(temp_path)
+        if error:
+            self.logger.error("TTS 播放錯誤: %s", error)
+        asyncio.run_coroutine_threadsafe(self._resume_music(ctx), self.bot.loop)
+
+    async def _resume_music(self, ctx: PlayContext):
+        """TTS 播完後，接著播放期間點的歌；沒有歌就開始閒置計時。"""
+        music = self._music()
+        if music is None or ctx.guild.voice_client is None or self._is_busy(ctx.guild):
+            return
+        if music.get_queue(ctx.guild.id):
+            await music.play_next(ctx)
+        else:
+            await music.start_disconnect_timer(ctx)
+
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(TTSCog(bot))

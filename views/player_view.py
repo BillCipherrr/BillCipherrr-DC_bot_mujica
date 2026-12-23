@@ -5,6 +5,8 @@ import discord
 
 from mujica.context import PlayContext
 from mujica.state import LoopMode  # 其他模組仍從這裡 import LoopMode
+from mujica.urls import truncate
+from services.voice import ensure_can_control
 
 
 class PlayerView(discord.ui.View):
@@ -13,6 +15,9 @@ class PlayerView(discord.ui.View):
         self.music_cog = music_cog
         self.ctx = ctx
         self.update_buttons()
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await ensure_can_control(interaction)
 
     def update_buttons(self):
         guild_id = self.ctx.guild.id
@@ -45,7 +50,7 @@ class PlayerView(discord.ui.View):
         return f"{current_str} / {total_str}", f"`[{bar}]`"
 
     def create_embed(self, song_info, current_position=0):
-        title = song_info.title
+        title = truncate(song_info.title, 256)
         url = song_info.url
         thumbnail = song_info.thumbnail
         requester = song_info.requester
@@ -55,7 +60,7 @@ class PlayerView(discord.ui.View):
 
         embed = discord.Embed(title=title, url=url, color=discord.Color.green())
         if thumbnail: embed.set_image(url=thumbnail)
-        embed.set_author(name=uploader)
+        embed.set_author(name=truncate(uploader, 256))
         embed.add_field(name="點播者", value=requester.mention, inline=True)
         embed.add_field(name="觀看次數", value=f"{view_count:,}", inline=True)
         time_str, bar_str = self.create_progress_bar(current_position, duration)
@@ -66,7 +71,7 @@ class PlayerView(discord.ui.View):
         if queue:
             queue_list = ""
             for i, song in enumerate(list(queue)[:5]): # 最多顯示 5 首
-                queue_list += f"`{i+1}.` {song.title}\n"
+                queue_list += f"`{i+1}.` {truncate(song.title, 100)}\n"
             if len(queue) > 5:
                 queue_list += f"\n...還有 {len(queue) - 5} 首歌"
             embed.add_field(name="🎶 待播清單", value=queue_list, inline=False)
@@ -93,6 +98,7 @@ class PlayerView(discord.ui.View):
     # --- 按鈕定義 (維持不變) ---
     @discord.ui.button(emoji="⏯️", label="Pause", style=discord.ButtonStyle.secondary)
     async def pause_resume_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()  # 必須在 3 秒內回應，先於任何網路呼叫
         vc = interaction.guild.voice_client
         guild_id = interaction.guild.id
         current_song = self.music_cog.get_current_song(guild_id)
@@ -114,25 +120,26 @@ class PlayerView(discord.ui.View):
             self.music_cog.cancel_disconnect_timer(guild_id)
 
         await self.update_player(self.music_cog.get_current_position(guild_id))
-        await interaction.response.defer()
 
     @discord.ui.button(emoji="⏭️", label="Skip", style=discord.ButtonStyle.secondary)
     async def skip_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         vc = interaction.guild.voice_client
-        if vc and (vc.is_playing() or vc.is_paused()): vc.stop()
+        if vc and (vc.is_playing() or vc.is_paused()):
+            self.music_cog.mark_skip(interaction.guild.id)
+            vc.stop()
         await interaction.response.send_message("⏭️ 已跳過", ephemeral=True)
 
     @discord.ui.button(emoji="🔁", label="Loop Song", style=discord.ButtonStyle.secondary)
     async def loop_one_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()  # 必須在 3 秒內回應，先於任何網路呼叫
         self.music_cog.toggle_loop_mode(interaction.guild.id, LoopMode.SONG)
         await self.update_player(self.music_cog.get_current_position(interaction.guild.id))
-        await interaction.response.defer()
 
     @discord.ui.button(emoji="🔂", label="Loop Queue", style=discord.ButtonStyle.secondary)
     async def loop_queue_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()  # 必須在 3 秒內回應，先於任何網路呼叫
         self.music_cog.toggle_loop_mode(interaction.guild.id, LoopMode.QUEUE)
         await self.update_player(self.music_cog.get_current_position(interaction.guild.id))
-        await interaction.response.defer()
 
     @discord.ui.button(emoji="🔀", label="Shuffle", style=discord.ButtonStyle.secondary)
     async def shuffle_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -164,5 +171,6 @@ class PlayerView(discord.ui.View):
 
     @discord.ui.button(emoji="⏹️", label="Stop", style=discord.ButtonStyle.danger)
     async def stop_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()
         await self.music_cog.stop_and_leave(PlayContext.from_interaction(interaction))
-        await interaction.response.send_message("⏹️ 播放已停止", ephemeral=True)
+        await interaction.followup.send("⏹️ 播放已停止", ephemeral=True)

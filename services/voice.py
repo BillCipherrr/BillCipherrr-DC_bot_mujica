@@ -79,3 +79,20 @@ async def connect_voice(channel: discord.VoiceChannel, lock: asyncio.Lock) -> di
                 await asyncio.sleep(1.5)
 
         raise RuntimeError(f"❌ 無法加入語音頻道：{last_error}")
+
+
+async def ensure_can_control(interaction: discord.Interaction) -> bool:
+    """只有和機器人在同一語音頻道的人，或有「管理伺服器」權限的人可以操作播放。
+
+    不符合時會直接回覆使用者並回傳 False。
+    """
+    vc = interaction.guild.voice_client
+    voice = interaction.user.voice
+    if (
+        vc is None
+        or (voice and voice.channel and voice.channel.id == vc.channel.id)
+        or interaction.user.guild_permissions.manage_guild
+    ):
+        return True
+    await interaction.response.send_message("❌ 您需要和機器人在同一個語音頻道才能操作播放。", ephemeral=True)
+    return False

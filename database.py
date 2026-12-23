@@ -67,19 +67,19 @@ def log_song_play(guild_id: int, user_id: int, song_info: dict):
     conn.commit()
     conn.close()
 
-def get_user_history(user_id: int, limit: int = 10) -> list:
-    """獲取指定使用者的播放歷史，並計算重複次數。"""
+def get_user_history(user_id: int, guild_id: int, limit: int = 10) -> list:
+    """獲取指定使用者在此伺服器的播放歷史，並計算重複次數。"""
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute('''
         SELECT s.title, s.youtube_url, MAX(h.played_at) as last_played, COUNT(h.song_id) as play_count
         FROM play_history h
         JOIN songs s ON h.song_id = s.song_id
-        WHERE h.user_id = ?
+        WHERE h.user_id = ? AND h.guild_id = ?
         GROUP BY h.song_id
         ORDER BY last_played DESC
         LIMIT ?
-    ''', (user_id, limit))
+    ''', (user_id, guild_id, limit))
     history = cursor.fetchall()
     conn.close()
     return history

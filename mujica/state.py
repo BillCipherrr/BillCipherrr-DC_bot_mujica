@@ -42,5 +42,9 @@ class GuildState:
     play_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # 連續播放失敗次數，避免無限重試風暴
     consecutive_play_failures: int = 0
+    # 使用者按了跳過：下一次 play_next 不要因為單曲循環而重播同一首
+    skip_current: bool = False
+    # 每次停止播放就加一；較早的 after 回呼與重試發現數字變了就放棄，避免停止後又自己播起來
+    play_run: int = 0
     # 本次 session 播放過的歌曲（用於結束時的摘要）
     session_songs: list[Song] = field(default_factory=list)
